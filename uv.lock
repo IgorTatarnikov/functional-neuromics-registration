@@ -690,6 +690,7 @@ name = "in-vivo-data"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "dask" },
     { name = "h5py" },
     { name = "imagecodecs" },
     { name = "matplotlib" },
@@ -705,6 +706,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "dask", specifier = ">=2026.8.0" },
     { name = "h5py", specifier = ">=3.16.0" },
     { name = "imagecodecs", specifier = ">=2026.10.10" },
     { name = "matplotlib", specifier = ">=3.11.2" },
