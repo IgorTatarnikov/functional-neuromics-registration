@@ -73,6 +73,32 @@ wheels = [
 ]
 
 [[package]]
+name = "bm3d"
+version = "4.0.3"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "bm4d" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e6/3a/ef3cbc420270472e3b4302acfd259ed58f5508ac217cc23eb9d1c7c1b204/bm3d-4.0.3.tar.gz", hash = "sha256:e9cda8d65134b384fe1af50a40a446a77774711c1a3a7412e2144f5e8f3e4088", size = 1069197, upload-time = "2024-09-06T15:41:34.304Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6a/2b/7f0990efc53f85dd90213b33a6ac0356d5adbb52e0c5bf15a66e9b5193ef/bm3d-4.0.3-py3-none-any.whl", hash = "sha256:fc4dfc0de0cd810fcb6ad198e1d0c6f99cf19d41f2ec69ff867674cfb9f2a775", size = 10148, upload-time = "2024-09-06T15:41:32.02Z" },
+]
+
+[[package]]
+name = "bm4d"
+version = "4.2.5"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "pywavelets" },
+    { name = "scipy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/20/33/d85ecd508ad6d0782002c21264d5d67f43d430d9e2304841bd5c7fb25753/bm4d-4.2.5.tar.gz", hash = "sha256:5a7ca4d85ecb570e8eb20213d035fc801da58227772fd077b0a8798f5342c9b4", size = 3891186, upload-time = "2024-09-06T15:40:13.357Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/19/47/034be51bc2b40279fd1417397d3f330b73906774bd6eaecd26ed93c1491f/bm4d-4.2.5-py3-none-any.whl", hash = "sha256:601338bbd54bcbd971d70b5a6961583a9ccaa564c982389cf3f82bd0a6d5bad5", size = 862033, upload-time = "2024-09-06T15:40:10.58Z" },
+]
+
+[[package]]
 name = "build"
 version = "1.6.1"
 source = { registry = "https://pypi.org/simple" }
@@ -690,6 +716,7 @@ name = "in-vivo-data"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "bm3d" },
     { name = "dask" },
     { name = "h5py" },
     { name = "imagecodecs" },
@@ -706,6 +733,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "bm3d", specifier = ">=4.0.3" },
     { name = "dask", specifier = ">=2026.8.0" },
     { name = "h5py", specifier = ">=3.16.0" },
     { name = "imagecodecs", specifier = ">=2026.10.10" },
