@@ -106,4 +106,13 @@ Fix round 3:
   - Capture is about 30 µm (10 µm with the fine kernel alone).
   - From the PatchNCC landmark hit (f 0.333 vs 0.421, no drift) the result passes (z 12.3 vs null max 4.3), but the pose stays 26 µm (median) off. The old scan + ICP also stalled there.
   - On noise, the hit beats all nulls with chance 1/(valid nulls + 1).
-- Overlay PNGs are still ~7 MB at 200 dpi; not downsampled.
+- Overlay PNGs are committed as ÷3 downsampled copies (~1.2 MB each; 48c1eda).
+
+Fix round 4 (PatchNCC landmark seed):
+- Why the PatchNCC hit's affine was 28 µm off on 697L: not the descent. Re-seeding with f corrected alone did not converge either. Per-band free NCC depth slopes were 0.41–0.45 in all 9 patches (truth 0.421), so the NCC data was right and `landmark_affine` lost it. Two causes:
+  - no drift axis: one shared lateral position per patch for all bands, which pushed every patch to f 0.30–0.35;
+  - adding drift alone did not help: shifting the bands wraps their invalid (−1) borders into the area the per-combo z-score counts as valid (`Sm > -0.5`), which inflates the sd, so drift 0 kept winning.
+- Fix: `landmark_affine` sweeps the score's drift grid, z-scores where every shifted band is valid, and places each band's landmark at the peak minus its shift. The drift roll sign now undoes the drift, so landmark `drift` is physical; the grid is symmetric, so scores are unchanged.
+- 697L: seed 7.0 / 16.0 µm (median / max) from affine_icp, f 0.406; DescentVerifier then reaches 0.7 / 1.8 µm, z 36.46 (36.54 at the truth).
+- `synth.make_pair(drift=...)` adds a linear axis drift. A new test recovers the drift column; it fails on the old landmarks (drift column ≈ 0, 14.9 µm median vs 8.3).
+- The joint-step idea is dropped: the descent stall was a true local maximum caused by the seed, and `f_lim` was never reached.

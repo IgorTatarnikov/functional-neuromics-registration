@@ -1,6 +1,6 @@
 """Synthetic in-vivo / ex-vivo pairs with a known truth. Coordinates are um (z, y, x); in-vivo um are
-those of the oriented grid (slice 0 nearest the pia). Ceiling: a pure affine pose + per-cell jitter;
-no axis drift, no anisotropy, no tissue shape (ex tissue is the whole box)."""
+those of the oriented grid (slice 0 nearest the pia). Ceiling: a pure affine pose (+ optional linear axis drift) +
+per-cell jitter; no anisotropy, no tissue shape (ex tissue is the whole box)."""
 from dataclasses import dataclass
 
 import numpy as np
@@ -35,9 +35,10 @@ def _render(cells, grid, sigma_um, noise, rng):
 
 def make_pair(*, seed=0, ex_extent_um=(300, 600, 600), iv_shape=(100, 300, 300), iv_voxel_um=(2.0, 1.0, 1.0),
               density_per_mm3=60000, keep=0.3, spurious_ratio=1.0, mirror=False, rot_deg=30.0, scale=0.8, f=0.9,
-              tilt=(0.02, -0.01), ex_pia_side="z_max", centre_ex_yx=None, depth_top_um=40.0,
+              tilt=(0.02, -0.01), drift=(0.0, 0.0), ex_pia_side="z_max", centre_ex_yx=None, depth_top_um=40.0,
               jitter_um=(4.0, 2.0, 2.0), render=False, ex_voxel_um=(2.0, 2.0, 2.0), noise=0.05) -> SynthPair:
-    """Units: um everywhere; rot_deg degrees; tilt = ex dz per ex lateral um; ex_pia_side "z_min"|"z_max".
+    """Units: um everywhere; rot_deg degrees; tilt = ex dz per ex lateral um; drift = ex (y, x) um per in-vivo um of depth,
+    about the in-vivo centre depth; ex_pia_side "z_min"|"z_max".
     In-vivo slice 0 sits depth_top_um below the ex pia face (z=0 for z_min, z=ex_extent_um[0] for z_max).
     True in-vivo cells = a `keep` fraction of the ex cells inside the in-vivo FOV, jittered (those jittered out of
     the FOV are dropped); spurious cells (spurious_ratio x n_true, or x round(0.3 x n_inside) when keep=0) are uniform in the FOV."""
@@ -54,6 +55,9 @@ def make_pair(*, seed=0, ex_extent_um=(300, 600, 600), iv_shape=(100, 300, 300),
     p = dict(mirror=mirror, rot_deg=rot_deg, scale=scale, f=f, depth_sign=sign, tilt=tilt,
              centre_iv_um=iv_grid.centre_um, centre_ex_um=cex)
     A = pose_to_affine(**p)
+    A[1:3, 0] += drift
+    A[1:3, 3] -= np.asarray(drift, float) * iv_grid.centre_um[0]
+    p["drift"] = tuple(drift)
     back = apply(np.linalg.inv(A), ex_cells)
     inside = np.all((back >= 0) & (back <= iv_ext), axis=1)
     sel = inside & (rng.uniform(size=n) < keep)

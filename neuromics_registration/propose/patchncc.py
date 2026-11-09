@@ -18,9 +18,13 @@ Deviations from 101_br_ncc / iaa2_search / pvb_fit:
   A patch starts at round(centre) - side // 2 and its centre is start + (side - 1) / 2 (101: centre - 0.5).
 - d0 grid = np.arange(*d0_um) restricted to prior.depth_window_um; f grid = prior.axial_factors(f_step) (101: D0, FS env).
 - The MaskedNCC FFT size follows the largest scale used (101: default SCALES max 1.24); NCC values are unchanged.
-- Landmarks (pvb_fit.landmarks) use the same patches and (d0, f) grid as the score and no drift axis (pvb_fit had none),
-  so the landmark affine carries no axis drift beyond what the fit absorbs. Ex z = planes.pia_z_um at the landmark +
-  depth_sign * plane depth (pvb_fit: depth below a flat stack top). A patch with no in-stack (d0, f) gives no landmark.
+- Landmarks (pvb_fit.landmarks) use the same patches and (d0, f) grid as the score plus the score's drift grid (pvb_fit had
+  no drift): band b is read at peak - its drift shift, so per-band landmarks carry the drift. Each (d0, f, drift) map is
+  z-scored over translations where every shifted band is valid (pvb_fit: over Sm > -0.5, which after the shifts counts
+  wrapped-in invalid borders as valid; their -1s inflate the sd and drift never wins). Without both, 697L's PatchNCC landmarks
+  chose f 0.30-0.35 (truth 0.42) and the affine was 28 um (median) off; with both, 7 um, inside the verifier's capture.
+  Ex z = planes.pia_z_um at the landmark + depth_sign * plane depth (pvb_fit: depth below a flat stack top). A patch with no
+  in-stack (d0, f) gives no landmark.
 - Landmark fit (fit_landmarks) = transform.fit_affine_robust (pvb_fit.fit_lm, keep = patch z >= lm_zmin). pvb_fit used raw
   lstsq throughout; here, with < 4 kept landmarks or kept landmarks from < 3 non-collinear patches (rank-deficient lateral
   rows) the affine is the grid-pose affine (median f and d0 of the patches) + the mean landmark offset, and with a kept
@@ -163,13 +167,12 @@ class PatchNCC:
         eng = self._engine(warped_side(self.side, sp))
         Rpx = pose_R(rot_deg, sp, mirror)
         fp = int(round(self.tol_um / px)) * 2 + 1
-        mid = self.bdep.mean()
         zs_ = []
         for p in self.patches:
             ncc, n = eng.maps(p["b"], p["m"], sp, rot_deg, mirror, pairs)
             M = None
             for dy, dx in self.drifts:
-                sh = [(int(round(dy * (d - mid) / px)), int(round(dx * (d - mid) / px))) for d in self.bdep]
+                sh = self._shifts(dy, dx)
                 r = {(b, k): cp.roll(v, sh[b], axis=(0, 1)) for (b, k), v in ncc.items()}
                 for _, _, ks in combos:
                     Sm = sum(r[b, k] for b, k in enumerate(ks)) / len(ks)
@@ -180,6 +183,12 @@ class PatchNCC:
             zs_.append(cp.roll(zscore_maxfilter(M, M > -0.5, fp), (-int(round(off[0])), -int(round(off[1]))), axis=(0, 1)))
             del M
         return combine(zs_, "mean"), zs_, n, eng
+
+    def _shifts(self, dy, dx):
+        """Per-band (y, x) target-px roll that undoes drift (dy, dx) ex um per in-vivo um about the mean band depth: band b
+        matched at peak - roll. The drift grid is symmetric, so the score (max over drifts) does not depend on the sign."""
+        px, mid = self.planes.px_um, self.bdep.mean()
+        return [(int(round(-dy * (d - mid) / px)), int(round(-dx * (d - mid) / px))) for d in self.bdep]
 
     def score_pose(self, mirror, rot_deg, scale, prior: Prior) -> tuple[float, np.ndarray, list[float]]:
         """101.hit at one lateral pose (scale = ex um per in-vivo um): (patch-vote score at the map peak,
@@ -192,9 +201,10 @@ class PatchNCC:
 
     def landmark_affine(self, mirror, rot_deg, scale, centre_ex_yx_um, prior: Prior) -> tuple[np.ndarray, list[dict]]:
         """pvb_fit.landmarks + fit_lm at a fixed lateral pose with the FOV centre at ex (y, x) um centre_ex_yx_um.
-        Per patch: the best per-(d0, f) z-scored NCC peak within lm_radius_um of the predicted patch centre (in-stack (d0, f)
-        only) -> one landmark per band: in-vivo (band depth, patch centre y, x) um <-> ex (z, y, x) um.
-        Returns (4x4 affine, landmarks [dict(patch, band, z, d0_um, f, iv_um, ex_um, keep)])."""
+        Per patch: the best per-(d0, f, drift) z-scored NCC peak within lm_radius_um of the predicted patch centre (in-stack
+        (d0, f) only; z-scored where every drift-shifted band is valid) -> one landmark per band at the peak minus that band's
+        drift shift: in-vivo (band depth, patch centre y, x) um <-> ex (z, y, x) um.
+        Returns (4x4 affine, landmarks [dict(patch, band, z, d0_um, f, drift (ex um per in-vivo um), iv_um, ex_um, keep)])."""
         import cupy as cp
         d0s, fs, combos, pairs = self._grids(prior)
         sign, px, tdep = prior.depth_sign, self.planes.px_um, self.planes.depth_um
@@ -210,23 +220,33 @@ class PatchNCC:
             cy, cx = eng.centre_grids(n)
             near = (cy - exp[0]) ** 2 + (cx - exp[1]) ** 2 <= (self.lm_radius_um / px) ** 2
             del cy, cx
+            ok0 = next(iter(ncc.values())) > -0.5  # validity depends on the masks only: the same for every (band, plane)
             best = None
-            for d0, f, ks in inside:
-                Sm = sum(ncc[b, k] for b, k in enumerate(ks)) / len(ks)
-                ok = Sm > -0.5
-                z = cp.where(near, (Sm - Sm[ok].mean()) / (Sm[ok].std() + 1e-6), -99)
-                i = int(cp.argmax(z))
-                if best is None or float(z.ravel()[i]) > best[0]:
-                    best = (float(z.ravel()[i]), d0, f, ks, i)
+            for dy, dx in self.drifts:
+                sh = self._shifts(dy, dx)
+                ok = ok0.copy()
+                for s in sh:
+                    ok &= cp.roll(ok0, s, axis=(0, 1))
+                if not bool((ok & near).any()):
+                    continue
+                r = {bk: cp.roll(v, sh[bk[0]], axis=(0, 1)) for bk, v in ncc.items()}
+                for d0, f, ks in inside:
+                    Sm = sum(r[b, k] for b, k in enumerate(ks)) / len(ks)
+                    z = cp.where(near & ok, (Sm - Sm[ok].mean()) / (Sm[ok].std() + 1e-6), -99)
+                    i = int(cp.argmax(z))
+                    if best is None or float(z.ravel()[i]) > best[0]:
+                        best = (float(z.ravel()[i]), d0, f, ks, i, sh, (dy, dx))
+                del r
             del ncc
             if best is None:
                 continue
-            zv, d0, f, ks, i = best
+            zv, d0, f, ks, i, sh, dr = best
             ly, lx = eng.unwrap(i, n)
             iv_yx = (p["c"] - self.pad) * self.bands.px_um
             for b, k in enumerate(ks):
-                lms.append(dict(patch=pi, band=b, z=zv, d0_um=d0, f=f, iv_um=[float(self.bdep[b]), *iv_yx],
-                                ex_um=[ex_z_um(self.planes, (ly, lx), tdep[k], sign), ly * px, lx * px]))
+                by, bx = ly - sh[b][0], lx - sh[b][1]  # roll moved band b by sh[b]: it matched at peak - sh[b]
+                lms.append(dict(patch=pi, band=b, z=zv, d0_um=d0, f=f, drift=dr, iv_um=[float(self.bdep[b]), *iv_yx],
+                                ex_um=[ex_z_um(self.planes, (by, bx), tdep[k], sign), by * px, bx * px]))
         d0m, fm = self._median_choice(lms, d0s, fs)
         A0 = pose_to_affine(mirror=mirror, rot_deg=rot_deg, scale=scale, f=fm, depth_sign=sign,
                             centre_iv_um=self._centre_iv_um(), centre_ex_um=[ex_z_um(self.planes, cen, d0m, sign), *centre_ex_yx_um])

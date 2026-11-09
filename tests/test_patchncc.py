@@ -49,3 +49,20 @@ def test_score_pose_independent_of_engine_size(gpu):
     for rot in (0.0, 45.0, 135.0, 200.0, 290.0):
         sa, ca, za = a.score_pose(True, rot, 0.8, prior); sb, cb, zb = b.score_pose(True, rot, 0.8, prior)
         assert sa == pytest.approx(sb, abs=1e-3) and np.allclose(ca, cb) and np.allclose(za, zb, atol=1e-3)
+
+
+def test_landmarks_recover_axis_drift(gpu):
+    """Landmarks follow each band's drift-shifted match: the affine carries the drift and lands near the truth.
+    Fails with one shared lateral landmark per patch (no drift axis)."""
+    s = make_pair(seed=4, render=True, rot_deg=200.0, keep=0.6, iv_shape=(200, 300, 300), ex_extent_um=(450, 600, 600),
+                  drift=(0.05, -0.05))
+    planes = exvivo_planes(s.ex, s.ex_tissue, pia_surface(s.ex_tissue, "z_max"), "z_max", px_um=4.0)
+    prior = Prior(ex_pia_side="z_max", iv_pia_side="first_slice", mirror=False, lateral_scale=(0.8, 0.8), axial_factor=(0.8, 1.0))
+    ncc = PatchNCC(invivo_bands(s.iv, band_slices=30), planes)
+    _, cen, _ = ncc.score_pose(False, 200.0, 0.8, prior)
+    A, lms = ncc.landmark_affine(False, 200.0, 0.8, cen, prior)
+    L = np.stack(np.meshgrid(*[np.linspace(0, e, 4) for e in s.iv_grid.extent_um], indexing="ij"), -1).reshape(-1, 3)
+    d = np.linalg.norm(apply(A, L) - apply(s.truth, L), axis=1)
+    np.testing.assert_allclose(A[1:3, 0], s.truth[1:3, 0], atol=0.02)  # old landmarks: ~0
+    assert {l["drift"] for l in lms} == {(0.05, -0.05)}
+    assert np.median(d) < 11.0, d  # old landmarks 14.9; with drift 8.3; no-drift pair 6.2 (f / d0 grid steps 0.1 / 10 um)

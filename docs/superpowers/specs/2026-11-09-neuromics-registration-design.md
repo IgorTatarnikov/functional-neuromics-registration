@@ -169,6 +169,10 @@ Every hit leaves its proposer as a full affine:
   `RAD` of the predicted patch centre, place a landmark there, and fit robustly (iterative MAD rejection, 4·MAD, 5 iterations) as in
   `pvb_fit.landmarks` and `fit_lm`. Use `landmarks_core.fit_affine` for the depth-ill-conditioned fallback (< 30 µm z spread).
 
+> **Amended 2026-11-09 (fix round 4).** The landmark search also sweeps the score's drift grid, z-scores each (d0, f, drift)
+> map only where every drift-shifted band is valid, and places each band's landmark at the peak minus that band's drift shift.
+> Without this, 697L's PatchNCC landmarks chose f 0.30–0.35 (truth 0.42) and the affine was 28 µm off, outside the verifier's capture.
+
 ## 5. Recipes to port (defaults = the 697L / IAA recipes)
 
 **detect.cells**: `pvb_cells` v1 as used by `br_cells.py`: flat-field, 3D DoG at r≈4 µm, local maxima > THR·MAD
