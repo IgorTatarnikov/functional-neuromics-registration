@@ -79,7 +79,7 @@ nr.qc.report(verdicts, iv, ex, out_dir="derivatives/<dataset>/neuromics_run1")
 ## 3. Constraints
 
 - `uv` package manager. `UV_PROJECT_ENVIRONMENT=~/.venvs/in-vivo-data` (the repo is on exFAT and cannot host a venv).
-  `pyproject.toml` currently has no `[build-system]` or package entry. Add the package as `src/neuromics_registration/`
+  `pyproject.toml` currently has no `[build-system]` or package entry. Add the package as `neuromics_registration/` at the repo root (no src layout; user 2026-11-09)
   (distribution name `neuromics-registration`) in this repo. The builder settles the pyproject mechanics.
 - Available deps: numpy, scipy, cupy, scikit-image, tifffile, nd2, h5py, matplotlib. No new heavy deps without a reason.
 - Commit on branch `neuromics-registration`. There is no remote, never push. Stage only package / test / doc files: the tree has
@@ -90,7 +90,7 @@ nr.qc.report(verdicts, iv, ex, out_dir="derivatives/<dataset>/neuromics_run1")
 ## 4. Modules
 
 ```
-src/neuromics_registration/
+neuromics_registration/        (repo root, flat layout)
   __init__.py
   io.py          Volume dataclass; read_tiff, read_nd2, read_bdv_h5, from_array; bin_xy
   prior.py       Prior dataclass + grid builders (rotations, scales, fs, mirrors) + validation
@@ -242,14 +242,14 @@ must be explained before v1 is called done.
 
 ## 9. Left to the builder
 
-- pyproject mechanics (build backend, src layout, pytest config), and which `io` readers beyond tiff and nd2 make v1.
+- pyproject mechanics (build backend, flat-layout packaging, pytest config), and which `io` readers beyond tiff and nd2 make v1.
 - Internal function boundaries within each module, GPU memory handling, batching over rotations.
 - Exact synthetic sizes, as long as the tests run in about a minute each on the GPU.
 - Whether `vote.py` and the landmark → affine helper are separate files or folded into `propose/base.py`, whichever reads better.
 
 ## 10. Calls made by Claude (not explicitly agreed by the user)
 
-- Import name `neuromics_registration`, in `src/` in this repo. The branch comes off `pvb062-v3`, not `main`, because `main` lacks the reference scripts.
+- Import name `neuromics_registration`, directory at the repo root (user: no src layout). The branch comes off `pvb062-v3`, not `main`, because `main` lacks the reference scripts.
 - Features are bound at proposer/validator construction, so `propose(prior, top_k)` and `verify(hits, prior)` are uniform.
 - Pass rule: beat all valid nulls (near + far, reconvergence and ≥ 50% tissue filters), with a third status "undetermined" if fewer than 10 are valid.
 - Verifier refine = local scan then ICP by default (synthesis working form); `icp=False` gives the scan-only form.
