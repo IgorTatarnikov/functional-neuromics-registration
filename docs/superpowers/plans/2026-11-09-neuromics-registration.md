@@ -128,7 +128,7 @@ def test_robust_fit_rejects_outliers():
   - Methods:
     - `depth_sign -> int`: +1 for z_min, −1 for z_max.
     - `mirrors() -> list[bool]`
-    - `rotations(step_deg) -> np.ndarray`: half-open over a full circle, otherwise inclusive of both ends.
+    - `rotations(step_deg) -> np.ndarray`: full circle gives `arange(0, 360, step)`; otherwise `arange(lo, hi + 1e-9, step)`.
     - `lateral_scales(ratio) -> np.ndarray`: geometric from lo, last value ≤ hi·(1+1e-9), with hi always appended if missing.
     - `axial_factors(step) -> np.ndarray`: arange lo..hi inclusive.
     - `full_circle -> bool`
@@ -172,7 +172,7 @@ def test_orient_invivo_flips_last_slice():
   - How the pair is built:
     - Ex cells are uniform in the ex extent.
     - The truth is the affine `pose_to_affine(..., depth_sign=±1 from ex_pia_side)` that puts in-vivo slice 0 at `depth_top_um` below the ex pia face. `centre_ex_yx` defaults to the ex lateral centre.
-    - In-vivo true cells: a `keep` fraction of the ex cells whose inverse-mapped position lies inside the in-vivo grid, mapped back, plus Gaussian jitter.
+    - In-vivo true cells: a `keep` fraction of the ex cells whose inverse-mapped position lies inside the in-vivo grid, mapped back, plus Gaussian jitter. True cells come first in `iv_cells`, then the spurious ones (tests rely on this order).
     - Spurious cells: `spurious_ratio × n_true` points uniform in the in-vivo extent.
     - `keep=0` gives an unrelated (noise) pair.
     - `ex_tissue` is all-True at 10 µm voxels.
@@ -183,7 +183,7 @@ def test_orient_invivo_flips_last_slice():
   - `tissue_mask(vol, *, smooth_px=(1, 12, 12), frac=0.4, erode_px=(1, 7, 7)) -> np.ndarray` (port `br_cells.ex_mask`).
   - `pia_surface(mask: Volume, ex_pia_side) -> np.ndarray`: (Y,X) z in µm. Port `br_search.ex_surface`, generalised to both pia sides.
   - `@dataclass Bands(images, mask, depth_um, px_um)` and `invivo_bands(vol, *, start_slice=0, stop_slice=None, band_slices=30, dog_um=(2.0, 15.0)) -> Bands`. Port `101_br_ncc.template` without the hard-coded padding; PatchNCC pads.
-  - `@dataclass Planes(images, mask, depth_um, px_um, pia_z_um)` and `exvivo_planes(vol, tissue: Volume, pia_z_um, ex_pia_side, *, px_um=3.4, dz_um=4.0, band_um=27.0, dog_um=(2.0, 15.0), edge_um=50.0) -> Planes`. Port `101_br_ncc.target`; `pia_z_um` is resampled to the plane grid.
+  - `@dataclass Planes(images, mask, depth_um, px_um, pia_z_um)` and `exvivo_planes(vol, tissue: Volume, pia_z_um, ex_pia_side, *, px_um=3.4, dz_um=4.0, band_um=27.0, dog_um=(2.0, 15.0), edge_um=50.0) -> Planes`. Port `101_br_ncc.target`. `pia_z_um` is given on `tissue`'s lateral grid; `tissue` may have a coarser voxel than `vol` and is resampled to `vol`; `pia_z_um` is resampled to the plane grid (`px_um`).
   - Each detect function writes no files. QC figures belong to Task 7.
 
 - [ ] **Step 1: Write failing tests:**
@@ -195,7 +195,7 @@ def test_synth_truth_maps_true_cells():
     assert np.median(d) < 6.0
     assert np.all((s.iv_cells >= 0) & (s.iv_cells <= s.iv_grid.extent_um)) 
 
-def test_detect_cells_recall(gpu):   # gpu fixture only to keep runtime class consistent; detect is CPU
+def test_detect_cells_recall():
     s = make_pair(seed=2, render=True, ex_extent_um=(200, 300, 300))
     pts, snr = cells(s.ex, soma_um=8.0, thr_mad=5.0)
     d, _ = cKDTree(pts).query(s.ex_cells)
@@ -299,6 +299,7 @@ Port details:
 - `landmark_affine` ports `pvb_fit.landmarks` (lines 19-36), keeping the `in_stack` check (`pvb_search.py:74`), and then calls `fit_affine_robust`.
 - Plane depth → ex z: `pia_z_um(y,x) − prior.depth_sign·(−depth)`. In words, ex z moves away from the pia face by `depth`; write it as a helper with a docstring.
 - Ranking: hits are ranked on the `score_pose` score, then `dedupe`. `top_k` landmark affines are fitted only for the surviving hits.
+- `params` are filled as in Task 4 (`mirror, rot_deg, scale, f, centre_ex_um, edge`), plus `d0_um` and `patch_z`. `f` and `d0_um` are the median over the patches' landmark choices, and `edge_flags` covers rotation, scale, f and d0.
 
 - [ ] **Step 1: Write a failing test.** Reuse `_near` by copying it, since tests stay standalone.
 ```python
@@ -445,7 +446,7 @@ def test_report_writes_summary(tmp_path):
   - Call `score_pose(False, rot, 0.7714)` for `rot = 191.73 % 3 + 3k` over the full circle.
   - Expected (`slab/ncc_gate.json`): the best is within 3° of 191.7, score ≈ 29.17 (±5%).
 - [ ] **Step 2: CellFFT.**
-  - Prior: `lateral_scale=(0.72, 0.84)`, `axial_factor=(0.30, 0.46)`, `mirror=False`, `rotation_deg=(178, 198)`. Use `CellFFT(..., scale_ratio≈1.04, f_step=0.04)` to reproduce the grid in `v/search_green_ch1_fine.json` (um 0.72–0.84, f 0.30–0.46, rot step 2).
+  - Prior: `lateral_scale=(0.72, 0.84)`, `axial_factor=(0.30, 0.46)`, `mirror=False`, `rotation_deg=(178, 198)`. Use `CellFFT(..., scale_ratio=1.04, f_step=0.04)`. This approximates the grid in `v/search_green_ch1_fine.json` (um 0.72–0.84 *linear* step 0.03, f 0.30–0.46, rot step 2); the geometric scale grid gives 0.779 where the script had 0.78, so allow the ±5%.
   - Expected: the top hit is at rot 188, um 0.78, f 0.42, centre ≈ (534, 1236) µm, z(slice 0) ≈ 602, score ≈ 68.0 (±5%).
 - [ ] **Step 3: Verifier.**
   - Seed: the hit affine stored in `v/fit_search_green_ch1_flow_0.json["hit"]["affine"]`.
