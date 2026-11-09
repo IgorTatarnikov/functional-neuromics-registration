@@ -185,7 +185,7 @@ tissue-normalised density with OCC 0.1; `z = (C − E) / sqrt((E + 0.25·ρ·n)�
 rotation step 2°; grids from the Prior. Options kept but off by default: TILTS, ANISO, IVTILT, ZPRIOR (= `Prior.depth_window_um`), LPRIOR.
 
 **PatchNCC** (`101_br_ncc.py` + `iaa2_search.Search`): Padfield masked NCC by FFT; 3×3 overlapping patches of `PS=192` px;
-`MIN_OV 0.7`; per patch the max over (d0, f, drift); D0 0–160 step 10 µm, FS from the Prior, DRIFT 0.1 by default (697L needed it;
+`MIN_OV 0.7`; per patch the max over (d0, f, drift); D0 0–160 step 10 µm, FS from the Prior, DRIFT 0.1 ex µm per *slice* by default (= 0.05 per in-vivo µm at 2 µm slices; 101's FS are per slice too) (697L needed it;
 whether it is necessary is unverified); rotation step 3°.
 
 **LocalScanVerifier** (`br_search.Scorer/local_scan/icp/refine/verify`):

@@ -95,7 +95,7 @@ def test_pose_roundtrip(mirror):
 
 def test_robust_fit_rejects_outliers():
     rng = np.random.default_rng(0); A = pose_to_affine(...)  # any non-trivial pose
-    src = rng.uniform(0, 300, (60, 3)); dst = apply(A, src); dst[:18] += rng.uniform(40, 80, (18, 3))
+    src = rng.uniform(0, 300, (60, 3)); dst = apply(A, src); dst[:18] += rng.uniform(200, 300, (18, 3))   # gross outliers: the ported loop never re-admits a dropped inlier
     B, keep = fit_affine_robust(src, dst)
     assert not keep[:18].any() and keep[18:].all()
     np.testing.assert_allclose(B, A, atol=1e-6)
@@ -286,18 +286,19 @@ def test_cellfft_flags_grid_edge(gpu):
 - Consumes: `Bands`, `Planes`, `invivo_bands`, `exvivo_planes`, `pia_surface` (Task 3); `Hit`, `edge_flags`, `vote.zscore_maxfilter`, `vote.combine`, `vote.dedupe` (Task 4); `fit_affine_robust`, `pose_to_affine` (Task 1).
 - Produces:
   - `_ncc.MaskedNCC(planes: Planes, max_template_px: int, min_overlap=0.7)` with method `maps(band_imgs, mask, scale_px, rot_deg, mirror) -> tuple[dict[(band, plane), cupy array], int]`. Port `iaa2_search.Search.__init__`, `ncc`, `warp` and `unwrap` (`scripts/iaa2_search.py:42-95`), with the module globals turned into arguments.
-  - `class PatchNCC(bands: Bands, planes: Planes, *, patch_frac=0.375, patch_centres_frac=(0.25, 0.5, 0.75), min_overlap=0.7, d0_um=(0.0, 160.0, 10.0), drift=0.1, drift_step=None, tol_um=15.0, rot_step=3.0, scale_ratio=1.04, f_step=0.1, lm_radius_um=30.0, lm_zmin=3.0)`, with `name = "patchncc"`.
+  - `class PatchNCC(bands: Bands, planes: Planes, *, patch_frac=0.375, patch_centres_frac=(0.25, 0.5, 0.75), patch_centres_px: tuple[tuple[float, ...], tuple[float, ...]] | None = None, min_overlap=0.7, d0_um=(0.0, 160.0, 10.0), drift_um_per_um=0.05, drift_step=None, tol_um=15.0, rot_step=3.0, scale_ratio=1.04, f_step=0.1, lm_radius_um=30.0, lm_zmin=3.0)`, with `name = "patchncc"`.
   - Methods:
     - `propose(prior, top_k) -> list[Hit]`
-    - `score_pose(mirror, rot_deg, scale) -> tuple[float, np.ndarray, list[float]]` returns (score, centre_ex_yx_um, per-patch z).
+    - `score_pose(mirror, rot_deg, scale, prior) -> tuple[float, np.ndarray, list[float]]` returns (score, centre_ex_yx_um, per-patch z). The f grid comes from `prior.axial_factors(f_step)` and d0 from `d0_um` clipped to `prior.depth_window_um`.
     - `landmark_affine(mirror, rot_deg, scale, centre_ex_yx_um, prior) -> tuple[np.ndarray, list[dict]]`
 
 Port details:
-- Bands are padded to a square template, as in `101` PAD. Patch side = `patch_frac × template side` (192 of 512). Patch centres sit at `patch_centres_frac` of the template side. A patch is skipped when its mask mean is < 0.5.
+- Bands are padded to a square template, as in `101` PAD. Patch side = `patch_frac × template side` (192 of 512). Patch centres sit at `patch_centres_frac` of the template side unless `patch_centres_px` (y centres, x centres in padded-template px) is given. 101 used `PCY=(128,256,384)`, `PCX=(150,256,362)`, which keeps patches inside the 452-wide data; parity passes these. A patch is skipped when its mask mean is < 0.5.
+- **Depth units:** 101 passes band-centre *slice indices* to `Search`, so its `FS` (0.6–1.2) and `DRIFT` (0.1) are ex µm **per slice**. The package uses ex µm per in-vivo µm: f = f_slice / z-step, drift = drift_slice / z-step (697L, 2 µm slices: f 0.30–0.60, drift 0.05). `Bands.depth_um` is measured from slice 0 of the oriented stack, **not** from `start_slice`.
 - `score_pose` is `101_br_ncc.pose` and `hit` (lines 69-89). The combine is the per-patch z-score → max-filter ±`tol_um` → `combine(how="mean")`. Drift grid: when `drift_step` is None, it is the 3×3 grid of ±drift.
 - `prior.depth_window_um` restricts `d0`. `prior.axial_factors(f_step)` gives the f grid.
 - `landmark_affine` ports `pvb_fit.landmarks` (lines 19-36), keeping the `in_stack` check (`pvb_search.py:74`), and then calls `fit_affine_robust`.
-- Plane depth → ex z: `pia_z_um(y,x) − prior.depth_sign·(−depth)`. In words, ex z moves away from the pia face by `depth`; write it as a helper with a docstring.
+- Plane depth → ex z: `pia_z_um(y,x) + prior.depth_sign·depth`. Write it as a helper with a docstring.
 - Ranking: hits are ranked on the `score_pose` score, then `dedupe`. `top_k` landmark affines are fitted only for the surviving hits.
 - `params` are filled as in Task 4 (`mirror, rot_deg, scale, f, centre_ex_um, edge`), plus `d0_um` and `patch_z`. `f` and `d0_um` are the median over the patches' landmark choices, and `edge_flags` covers rotation, scale, f and d0.
 
@@ -332,7 +333,7 @@ def test_patchncc_finds_mirrored_truth(gpu):
   - `@dataclass Verdict(hit: Hit, refined_affine, refined_score: float, status: Literal["pass", "fail", "undetermined"], nulls: list[NullResult], notes: list[str])`
   - `class Validator(Protocol): name: str; def verify(self, hits, prior) -> list[Verdict]`
 - Produces (score):
-  - `mutual_nn(P, E, r, w=(0.5, 1, 1)) -> (ok, j, d)` (port `30_fine_alignment.py:59-65`)
+  - `mutual_nn(P, E, r, w=(0.5, 1, 1), tree_e=None) -> (ok, j, d)` (port `30_fine_alignment.py:59-65`). `MatchScorer` builds the weighted ex KD-tree **once** and passes it in; rebuilding it per call (as the script does) makes the 2025-pose scan × 21 refines blow the test budget.
   - `class MatchScorer(ex_cells, *, match_um=5.0, density_um=15.0, w=(0.5, 1, 1))` with `__call__(A, iv_cells) -> tuple[float, float, float]` (port `br_search.Scorer`, lines 184-190, including `VOL` and the 15×15×30 ball).
 - Produces (refine):
   - `local_scan(A, iv_cells, scorer, centre_iv_um, *, dxy=np.arange(-20, 21, 5.0), drot=np.arange(-3, 3.1, 1.5), dz=np.arange(-10, 11, 5.0)) -> tuple[float, np.ndarray]`
@@ -440,17 +441,19 @@ def test_report_writes_summary(tmp_path):
 - In-vivo frame: voxel (2.0, 1.0, 1.0). The nominal 1 µm/px means scale = ex µm per in-vivo px, as in the scripts. Slice 0 = pia (`first_slice`); ex pia `z_max`. Script affines are already in this frame (raw slice µm, px, px).
 - Use cached script points and targets so that the parity check isolates the proposers and verifier from detection. Then run a separate package-detection CellFFT row and report it without gating on it.
 
+- [ ] **Step 0: Record the reference runs' settings.** Read the `.log` files next to `slab/ncc_gate.json`, `v/search_green_ch1_fine.json` and `v/fit_search_green_ch1_flow_0.json`, plus `derivatives/alignment_697L/SUMMARY.md`. Write down any non-default env (EXFLAT, IVROI, PGRID, POOL, SIGS, D0, BAND, S0/S1, DRIFT, ICP) in a 'reference settings' section of the parity SUMMARY. Run the package with matching settings; a Δ cannot be attributed to the package otherwise.
 - [ ] **Step 1: PatchNCC gate.**
   - Build `Bands` with `invivo_bands(green, start_slice=40, stop_slice=340, band_slices=30)`.
   - Build `Planes` from `ncc_target.npz`, with `pia_z_um` from `pia_surface` of the mask.
-  - Call `score_pose(False, rot, 0.7714)` for `rot = 191.73 % 3 + 3k` over the full circle.
+  - Use `PatchNCC(..., patch_centres_px=((128, 256, 384), (150, 256, 362)), f_step=0.05, drift_um_per_um=0.05)` and a Prior with `axial_factor=(0.30, 0.60)`. These are 101's per-slice FS 0.6–1.2 and DRIFT 0.1 converted at 2 µm/slice; take D0 from Step 0.
+  - Call `score_pose(False, rot, 0.7714, prior)` for `rot = 191.73 % 3 + 3k` over the full circle.
   - Expected (`slab/ncc_gate.json`): the best is within 3° of 191.7, score ≈ 29.17 (±5%).
 - [ ] **Step 2: CellFFT.**
   - Prior: `lateral_scale=(0.72, 0.84)`, `axial_factor=(0.30, 0.46)`, `mirror=False`, `rotation_deg=(178, 198)`. Use `CellFFT(..., scale_ratio=1.04, f_step=0.04)`. This approximates the grid in `v/search_green_ch1_fine.json` (um 0.72–0.84 *linear* step 0.03, f 0.30–0.46, rot step 2); the geometric scale grid gives 0.779 where the script had 0.78, so allow the ±5%.
   - Expected: the top hit is at rot 188, um 0.78, f 0.42, centre ≈ (534, 1236) µm, z(slice 0) ≈ 602, score ≈ 68.0 (±5%).
 - [ ] **Step 3: Verifier.**
   - Seed: the hit affine stored in `v/fit_search_green_ch1_flow_0.json["hit"]["affine"]`.
-  - With `use_icp=False` and nulls near only (`n_far=0`, `min_valid=10`), expect scan ≈ 41.67 and near-null max ≈ 9.94, status pass.
+  - With `use_icp=False` and nulls near only (`n_far=0`, `min_valid=10`), expect scan ≈ 41.67 (±5%) and status pass. The near-null max of 9.94 reproduces only if `null_seeds` draws θ then r from `default_rng(0)` in `br_search.shifted`'s order right after the hit refine. If it does not match, compare the null median and the pass margin instead of the max.
   - With the default chain, the result must be the same order as `v/fit_final.json` (ICP 50.0 vs ICP-null max 3.7): status pass, margin > 5×.
 - [ ] **Step 4: Report.**
   - Call `qc.report` on the step 3 verdict into `derivatives/neuromics_parity/`.
