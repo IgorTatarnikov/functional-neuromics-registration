@@ -21,19 +21,26 @@ Deviations from 101_br_ncc / iaa2_search / pvb_fit:
 - Landmarks (pvb_fit.landmarks) use the same patches and (d0, f) grid as the score and no drift axis (pvb_fit had none),
   so the landmark affine carries no axis drift beyond what the fit absorbs. Ex z = planes.pia_z_um at the landmark +
   depth_sign * plane depth (pvb_fit: depth below a flat stack top). A patch with no in-stack (d0, f) gives no landmark.
-- Landmark fit = transform.fit_affine_robust (pvb_fit.fit_lm, keep = patch z >= lm_zmin); with < 4 kept landmarks or a
-  kept depth spread < 30 um it falls back to transform.fit_affine on the kept ones with the grid-pose affine as base
-  (median f and d0 of the patches; pvb_fit: raw lstsq).
+- Landmark fit (fit_landmarks) = transform.fit_affine_robust (pvb_fit.fit_lm, keep = patch z >= lm_zmin). pvb_fit used raw
+  lstsq throughout; here, with < 4 kept landmarks or kept landmarks from < 3 non-collinear patches (rank-deficient lateral
+  rows) the affine is the grid-pose affine (median f and d0 of the patches) + the mean landmark offset, and with a kept
+  depth spread < 30 um transform.fit_affine refits the lateral rows on that base.
 - Ex lateral um = plane px * planes.px_um, as 101 (ignores the block-mean centre offset of (k - 1) / 2 ex voxels, < 1 um
   at 697L). In-vivo lateral um = data px * bands.px_um on both axes (square in-vivo pixels).
 - One peak per pose (101.hit's argmax; spec 4.3's "top 3 per pose with suppression" is CellFFT's), no per-combo ranking.
-- Non-finite pose scores are dropped. Hit.params f / d0_um = median over the patches' landmark (d0, f) choices.
+- Non-finite pose scores are dropped.
+- Hit.params f / d0_um come from the fitted landmark affine (f = depth_sign * A[0, 0]; d0 = depth below the pia of the
+  mapped slice-0 FOV centre), each snapped to the nearest grid value, and those drive the edge flags; the medians of the
+  patches' landmark (d0, f) choices are kept as diagnostics f_median / d0_median (independent per-patch medians trade d0
+  against f and misflag edges).
+- Hit.params centre_ex_um is the vote-peak FOV centre (101.hit), kept for 101 parity: the per-patch max-filter leaves a
+  flat top whose first index argmax returns, so it sits up to -tol_um in y and x; the pose centre is apply(affine, centre).
 """
 import numpy as np
 
 from ..detect import Bands, Planes, _zs
 from ..prior import Prior
-from ..transform import fit_affine, fit_affine_robust, pose_to_affine
+from ..transform import apply, fit_affine, fit_affine_robust, pose_to_affine
 from ..vote import combine, dedupe, zscore_maxfilter
 from ._ncc import MaskedNCC, pose_R, warped_side
 from .base import Hit, edge_flags
@@ -45,6 +52,30 @@ def ex_z_um(planes: Planes, yx_px, depth_um, depth_sign):
     (depth_sign = Prior.depth_sign: -1 when the pia is at z max, +1 at z min)."""
     iy, ix = (int(np.clip(round(float(v)), 0, s - 1)) for v, s in zip(yx_px, planes.pia_z_um.shape))
     return float(planes.pia_z_um[iy, ix] + depth_sign * depth_um)
+
+
+def fit_landmarks(X, Y, keep, base):
+    """Landmark affine (pvb_fit.fit_lm): X in-vivo um, Y ex um (N, 3), keep = initial bool mask, base = grid-pose 4x4.
+    transform.fit_affine_robust when >= 4 landmarks are kept; then, if the kept landmarks come from < 3 non-collinear
+    in-vivo (y, x) positions (distinct patches; the lateral rows are rank-deficient), base + mean landmark offset; else,
+    if their depth spread is < 30 um, transform.fit_affine with base (lateral rows only). Returns (4x4, final keep)."""
+    keep = np.asarray(keep, bool).copy()
+    A = base
+    if keep.sum() >= 4:
+        A, keep = fit_affine_robust(X, Y, keep=keep)
+    P = np.unique(X[keep, 1:], axis=0)
+    if len(P) < 3 or np.linalg.matrix_rank(P - P.mean(0)) < 2:
+        A = np.array(base, float)
+        if keep.any():
+            A[:3, 3] += (Y[keep] - apply(base, X[keep])).mean(0)
+    elif np.ptp(X[keep, 0]) < 30:
+        A, _ = fit_affine(X[keep], Y[keep], base=base)
+    return A, keep
+
+
+def _snap(v, grid):
+    """Nearest grid value (values beyond an end snap to that end)."""
+    return float(grid[np.argmin(np.abs(np.asarray(grid) - v))])
 
 
 class PatchNCC:
@@ -197,21 +228,19 @@ class PatchNCC:
                 lms.append(dict(patch=pi, band=b, z=zv, d0_um=d0, f=f, iv_um=[float(self.bdep[b]), *iv_yx],
                                 ex_um=[ex_z_um(self.planes, (ly, lx), tdep[k], sign), ly * px, lx * px]))
         d0m, fm = self._median_choice(lms, d0s, fs)
-        _, Y, X = self.bands.images.shape
         A0 = pose_to_affine(mirror=mirror, rot_deg=rot_deg, scale=scale, f=fm, depth_sign=sign,
-                            centre_iv_um=np.array([0.0, (Y - 1) / 2, (X - 1) / 2]) * [1, self.bands.px_um, self.bands.px_um],
-                            centre_ex_um=[ex_z_um(self.planes, cen, d0m, sign), *centre_ex_yx_um])
-        Xs = np.array([l["iv_um"] for l in lms]).reshape(-1, 3)
-        Ys = np.array([l["ex_um"] for l in lms]).reshape(-1, 3)
-        keep = np.array([l["z"] >= self.lm_zmin for l in lms], bool)
-        A = A0
-        if keep.sum() >= 4:
-            A, keep = fit_affine_robust(Xs, Ys, keep=keep)
-        if keep.sum() < 4 or np.ptp(Xs[keep, 0]) < 30:
-            A, _ = fit_affine(Xs[keep], Ys[keep], base=A0)
+                            centre_iv_um=self._centre_iv_um(), centre_ex_um=[ex_z_um(self.planes, cen, d0m, sign), *centre_ex_yx_um])
+        A, keep = fit_landmarks(np.array([l["iv_um"] for l in lms]).reshape(-1, 3),
+                                np.array([l["ex_um"] for l in lms]).reshape(-1, 3),
+                                np.array([l["z"] >= self.lm_zmin for l in lms], bool), A0)
         for l, k in zip(lms, keep):
             l["keep"] = bool(k)
         return A, lms
+
+    def _centre_iv_um(self):
+        """In-vivo um (z = 0, y, x) of the slice-0 FOV centre (Grid.centre_um for square pixels)."""
+        _, Y, X = self.bands.images.shape
+        return np.array([0.0, (Y - 1) / 2, (X - 1) / 2]) * [1, self.bands.px_um, self.bands.px_um]
 
     @staticmethod
     def _median_choice(lms, d0s, fs):
@@ -240,7 +269,10 @@ class PatchNCC:
         for rank, h in enumerate(kept):
             p = h.params
             h.affine, lms = self.landmark_affine(p["mirror"], p["rot_deg"], p["scale"], p["centre_ex_um"], prior)
-            p["d0_um"], p["f"] = self._median_choice(lms, d0s, fs)
+            p["d0_median"], p["f_median"] = self._median_choice(lms, d0s, fs)
+            p["f"] = _snap(prior.depth_sign * h.affine[0, 0], fs)
+            c = apply(h.affine, [self._centre_iv_um()])[0]  # slice-0 FOV centre, ex um
+            p["d0_um"] = _snap(prior.depth_sign * (c[0] - ex_z_um(self.planes, c[1:] / self.planes.px_um, 0.0, prior.depth_sign)), d0s)
             p.update(edge=edge_flags({k: p[k] for k in grids}, grids, prior), landmarks=lms)
             h.rank = rank
         return kept

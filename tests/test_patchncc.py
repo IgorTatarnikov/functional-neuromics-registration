@@ -21,3 +21,17 @@ def test_patchncc_finds_mirrored_truth(gpu):
     hits = PatchNCC(invivo_bands(s.iv, band_slices=30), planes, d0_um=(20, 70, 10)).propose(prior, top_k=5)
     assert any(_near(h, s) for h in hits)
     assert hits[0].params["mirror"] is True
+
+
+def test_fit_landmarks_two_patches_falls_back_to_base_plus_offset():
+    from neuromics_registration.propose.patchncc import fit_landmarks
+    from neuromics_registration.transform import pose_to_affine
+    pose = dict(mirror=False, rot_deg=30.0, scale=0.8, depth_sign=-1, centre_iv_um=np.zeros(3))
+    truth = pose_to_affine(f=0.9, centre_ex_um=[200.0, 300.0, 300.0], **pose)
+    base = pose_to_affine(f=0.8, centre_ex_um=[210.0, 290.0, 305.0], **pose)
+    X = np.array([[d, y, x] for y, x in ((50.0, 50.0), (150.0, 250.0)) for d in (30.0, 90.0, 150.0)])  # 2 patches x 3 bands
+    Y = apply(truth, X)
+    A, keep = fit_landmarks(X, Y, np.ones(len(X), bool), base)
+    want = base.copy(); want[:3, 3] += (Y - apply(base, X)).mean(0)
+    assert keep.all()
+    np.testing.assert_allclose(A, want, atol=1e-9)
