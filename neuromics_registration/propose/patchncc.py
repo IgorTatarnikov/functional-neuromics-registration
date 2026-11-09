@@ -1,0 +1,246 @@
+"""PatchNCC proposer: patch-vote masked NCC, port of scripts/101_br_ncc.py (patches, pose, hit) on the iaa2_search engine
+(propose/_ncc.py), with per-hit landmarks -> robust affine from scripts/pvb_fit.py (landmarks, fit_lm).
+
+Score of a lateral pose (mirror, rot, scale): the square-padded in-vivo band template is cut into overlapping patches; per
+patch and band, the masked-NCC map against the ex planes, band b read at plane depth d0 + f * d_b and shifted laterally by
+drift * (d_b - mean d); mean over bands, max over (d0, f, drift) -> z-scored over valid translations -> max-filter +-tol_um
+-> rolled to FOV-centre coordinates -> mean over patches (vote.zscore_maxfilter, vote.combine "mean"). One hit per pose
+(the map argmax, 101.hit); hits are ranked on that score, deduped, and the top_k survivors get a landmark affine.
+
+Deviations from 101_br_ncc / iaa2_search / pvb_fit:
+- Depth units per in-vivo um: band depth d_b is um below slice 0 of the oriented stack (101: slice index), so f and
+  drift are ex um per in-vivo um (101's FS and DRIFT are per slice: divide by the z-step; 697L 2 um: f 0.30-0.60, drift 0.05).
+- Pose scale = ex um per in-vivo um; the warp scale is scale * bands.px_um / planes.px_um target px per template px
+  (101: um per in-vivo px with IV_UM = 1).
+- Square padding is generic: (G - side) // 2 zero px before, the rest after, G = max(Y, X) (101: 452 -> 512, 30 each side).
+  Patch offsets are taken from the data centre in padded px (101: 255.5, the same for symmetric padding).
+- Patch side = int(patch_frac * G); centres at patch_centres_frac * G unless patch_centres_px (101: PS 192, PCY, PCX).
+  A patch starts at round(centre) - side // 2 and its centre is start + (side - 1) / 2 (101: centre - 0.5).
+- d0 grid = np.arange(*d0_um) restricted to prior.depth_window_um; f grid = prior.axial_factors(f_step) (101: D0, FS env).
+- The MaskedNCC FFT size follows the largest scale used (101: default SCALES max 1.24); NCC values are unchanged.
+- Landmarks (pvb_fit.landmarks) use the same patches and (d0, f) grid as the score and no drift axis (pvb_fit had none),
+  so the landmark affine carries no axis drift beyond what the fit absorbs. Ex z = planes.pia_z_um at the landmark +
+  depth_sign * plane depth (pvb_fit: depth below a flat stack top). A patch with no in-stack (d0, f) gives no landmark.
+- Landmark fit = transform.fit_affine_robust (pvb_fit.fit_lm, keep = patch z >= lm_zmin); with < 4 kept landmarks or a
+  kept depth spread < 30 um it falls back to transform.fit_affine on the kept ones with the grid-pose affine as base
+  (median f and d0 of the patches; pvb_fit: raw lstsq).
+- Ex lateral um = plane px * planes.px_um, as 101 (ignores the block-mean centre offset of (k - 1) / 2 ex voxels, < 1 um
+  at 697L). In-vivo lateral um = data px * bands.px_um on both axes (square in-vivo pixels).
+- One peak per pose (101.hit's argmax; spec 4.3's "top 3 per pose with suppression" is CellFFT's), no per-combo ranking.
+- Non-finite pose scores are dropped. Hit.params f / d0_um = median over the patches' landmark (d0, f) choices.
+"""
+import numpy as np
+
+from ..detect import Bands, Planes, _zs
+from ..prior import Prior
+from ..transform import fit_affine, fit_affine_robust, pose_to_affine
+from ..vote import combine, dedupe, zscore_maxfilter
+from ._ncc import MaskedNCC, pose_R, warped_side
+from .base import Hit, edge_flags
+
+
+def ex_z_um(planes: Planes, yx_px, depth_um, depth_sign):
+    """Ex z (um, ex array as stored) of a point at plane-grid px yx_px = (y, x) lying depth_um below the pia:
+    planes.pia_z_um at the nearest plane pixel (clipped to the grid) + depth_sign * depth_um
+    (depth_sign = Prior.depth_sign: -1 when the pia is at z max, +1 at z min)."""
+    iy, ix = (int(np.clip(round(float(v)), 0, s - 1)) for v, s in zip(yx_px, planes.pia_z_um.shape))
+    return float(planes.pia_z_um[iy, ix] + depth_sign * depth_um)
+
+
+class PatchNCC:
+    """bands: in-vivo depth bands (detect.invivo_bands); planes: ex planes below the pia (detect.exvivo_planes).
+    patch_frac: patch side / padded template side. patch_centres_frac: patch centres (y and x) as fractions of the template
+    side; patch_centres_px: (y centres, x centres) in padded-template px, overrides it. Patches with mask mean < 0.5 are skipped.
+    min_overlap: valid translation = template mask overlaps the ex mask by > this fraction of its area.
+    d0_um: (start, stop, step) um, np.arange grid of the plane depth at in-vivo slice 0.
+    drift_um_per_um: max lateral drift, ex um per in-vivo um of depth; drift_step: its grid step (None = drift -> 3x3 grid).
+    tol_um: +- um max-filter tolerance per patch. rot_step: deg. scale_ratio: geometric lateral-scale step.
+    f_step: axial-factor step (ex um per in-vivo um). lm_radius_um: landmark search radius (ex um) around the predicted
+    patch centre. lm_zmin: landmarks of patches with z below this are not fitted."""
+    name = "patchncc"
+
+    def __init__(self, bands: Bands, planes: Planes, *, patch_frac=0.375, patch_centres_frac=(0.25, 0.5, 0.75),
+                 patch_centres_px: tuple[tuple[float, ...], tuple[float, ...]] | None = None, min_overlap=0.7,
+                 d0_um=(0.0, 160.0, 10.0), drift_um_per_um=0.05, drift_step=None, tol_um=15.0, rot_step=3.0,
+                 scale_ratio=1.04, f_step=0.1, lm_radius_um=30.0, lm_zmin=3.0):
+        import cupy as cp
+        self.bands, self.planes = bands, planes
+        self.min_overlap, self.d0_um, self.tol_um = min_overlap, tuple(d0_um), tol_um
+        self.rot_step, self.scale_ratio, self.f_step = rot_step, scale_ratio, f_step
+        self.lm_radius_um, self.lm_zmin = lm_radius_um, lm_zmin
+        dr = drift_um_per_um
+        dv = np.round(np.arange(-dr, dr + 1e-9, drift_step or dr), 6) if dr else np.zeros(1)
+        self.drifts = [(float(dy), float(dx)) for dy in dv for dx in dv]
+        self.bdep = np.asarray(bands.depth_um, float)
+        _, Y, X = bands.images.shape
+        G = max(Y, X)
+        pad = ((G - Y) // 2, G - Y - (G - Y) // 2), ((G - X) // 2, G - X - (G - X) // 2)
+        img = np.pad(bands.images, ((0, 0), *pad))
+        m = np.pad(bands.mask, pad)
+        self.pad = np.array([pad[0][0], pad[1][0]], float)
+        self.fov_c = np.array([(Y - 1) / 2, (X - 1) / 2]) + self.pad
+        self.side = side = int(patch_frac * G)
+        cys, cxs = patch_centres_px if patch_centres_px is not None else [[f * G for f in patch_centres_frac]] * 2
+        self.patches = []
+        for cy in cys:
+            for cx in cxs:
+                y0, x0 = int(round(cy)) - side // 2, int(round(cx)) - side // 2
+                if min(y0, x0) < 0 or max(y0, x0) + side > G:
+                    raise ValueError(f"patch at ({cy}, {cx}) px, side {side} leaves the {G} px template")
+                sl = np.s_[y0:y0 + side, x0:x0 + side]
+                mp = m[sl]
+                if mp.mean() < 0.5:
+                    continue
+                self.patches.append(dict(c=np.array([y0, x0]) + (side - 1) / 2, m=cp.asarray(mp, cp.float32),
+                                         b=[cp.asarray(_zs(b[sl], mp)) for b in img]))
+        if not self.patches:
+            raise ValueError("no patch has mask mean >= 0.5")
+        self._eng = None
+        self._grid_cache = None
+
+    def _engine(self, need_px):
+        if self._eng is None or self._eng.nmax < need_px:
+            self._eng = MaskedNCC(self.planes, need_px, self.min_overlap)
+        return self._eng
+
+    def _scale_px(self, scale):
+        return scale * self.bands.px_um / self.planes.px_um
+
+    def _grids(self, prior: Prior):
+        """(d0 grid, f grid, combos [(d0, f, plane index per band)], (band, plane) pairs), cached per prior."""
+        if self._grid_cache is not None and self._grid_cache[0] == prior:
+            return self._grid_cache[1]
+        d0s = np.arange(*self.d0_um)
+        if prior.depth_window_um is not None:
+            lo, hi = prior.depth_window_um
+            d0s = d0s[(d0s >= lo) & (d0s <= hi)]
+            if not len(d0s):
+                raise ValueError(f"no d0 of np.arange{self.d0_um} lies in depth_window_um {prior.depth_window_um}")
+        fs = prior.axial_factors(self.f_step)
+        tdep = self.planes.depth_um
+        combos = [(float(d0), float(f), tuple(int(np.argmin(np.abs(tdep - (d0 + f * d)))) for d in self.bdep))
+                  for d0 in d0s for f in fs]
+        pairs = sorted({(b, k) for _, _, ks in combos for b, k in enumerate(ks)})
+        self._grid_cache = (prior, (d0s, fs, combos, pairs))
+        return self._grid_cache[1]
+
+    def _vote(self, mirror, rot_deg, scale, prior):
+        """101.pose: (mean patch-vote map, per-patch maps, warped side n, engine)."""
+        import cupy as cp
+        _, _, combos, pairs = self._grids(prior)
+        sp, px = self._scale_px(scale), self.planes.px_um
+        eng = self._engine(warped_side(self.side, sp))
+        Rpx = pose_R(rot_deg, sp, mirror)
+        fp = int(round(self.tol_um / px)) * 2 + 1
+        mid = self.bdep.mean()
+        zs_ = []
+        for p in self.patches:
+            ncc, n = eng.maps(p["b"], p["m"], sp, rot_deg, mirror, pairs)
+            M = None
+            for dy, dx in self.drifts:
+                sh = [(int(round(dy * (d - mid) / px)), int(round(dx * (d - mid) / px))) for d in self.bdep]
+                r = {(b, k): cp.roll(v, sh[b], axis=(0, 1)) for (b, k), v in ncc.items()}
+                for _, _, ks in combos:
+                    Sm = sum(r[b, k] for b, k in enumerate(ks)) / len(ks)
+                    M = Sm if M is None else cp.maximum(M, Sm)
+                del r
+            del ncc
+            off = Rpx @ (p["c"] - self.fov_c)
+            zs_.append(cp.roll(zscore_maxfilter(M, M > -0.5, fp), (-int(round(off[0])), -int(round(off[1]))), axis=(0, 1)))
+            del M
+        return combine(zs_, "mean"), zs_, n, eng
+
+    def score_pose(self, mirror, rot_deg, scale, prior: Prior) -> tuple[float, np.ndarray, list[float]]:
+        """101.hit at one lateral pose (scale = ex um per in-vivo um): (patch-vote score at the map peak,
+        ex (y, x) um of the FOV centre there, per-patch z there). d0 / f grids come from prior and the constructor."""
+        import cupy as cp
+        A, zs_, n, eng = self._vote(mirror, rot_deg, scale, prior)
+        i = int(cp.argmax(A))
+        cy, cx = eng.unwrap(i, n)
+        return float(A.ravel()[i]), np.array([cy, cx]) * self.planes.px_um, [float(z.ravel()[i]) for z in zs_]
+
+    def landmark_affine(self, mirror, rot_deg, scale, centre_ex_yx_um, prior: Prior) -> tuple[np.ndarray, list[dict]]:
+        """pvb_fit.landmarks + fit_lm at a fixed lateral pose with the FOV centre at ex (y, x) um centre_ex_yx_um.
+        Per patch: the best per-(d0, f) z-scored NCC peak within lm_radius_um of the predicted patch centre (in-stack (d0, f)
+        only) -> one landmark per band: in-vivo (band depth, patch centre y, x) um <-> ex (z, y, x) um.
+        Returns (4x4 affine, landmarks [dict(patch, band, z, d0_um, f, iv_um, ex_um, keep)])."""
+        import cupy as cp
+        d0s, fs, combos, pairs = self._grids(prior)
+        sign, px, tdep = prior.depth_sign, self.planes.px_um, self.planes.depth_um
+        sp = self._scale_px(scale)
+        eng = self._engine(warped_side(self.side, sp))
+        Rpx = pose_R(rot_deg, sp, mirror)
+        cen = np.asarray(centre_ex_yx_um, float) / px
+        inside = [c for c in combos if tdep.min() <= c[0] + c[1] * self.bdep[0] and c[0] + c[1] * self.bdep[-1] <= tdep.max()]
+        lms = []
+        for pi, p in enumerate(self.patches):
+            ncc, n = eng.maps(p["b"], p["m"], sp, rot_deg, mirror, pairs)
+            exp = cen + Rpx @ (p["c"] - self.fov_c)  # predicted patch centre, target px
+            cy, cx = eng.centre_grids(n)
+            near = (cy - exp[0]) ** 2 + (cx - exp[1]) ** 2 <= (self.lm_radius_um / px) ** 2
+            del cy, cx
+            best = None
+            for d0, f, ks in inside:
+                Sm = sum(ncc[b, k] for b, k in enumerate(ks)) / len(ks)
+                ok = Sm > -0.5
+                z = cp.where(near, (Sm - Sm[ok].mean()) / (Sm[ok].std() + 1e-6), -99)
+                i = int(cp.argmax(z))
+                if best is None or float(z.ravel()[i]) > best[0]:
+                    best = (float(z.ravel()[i]), d0, f, ks, i)
+            del ncc
+            if best is None:
+                continue
+            zv, d0, f, ks, i = best
+            ly, lx = eng.unwrap(i, n)
+            iv_yx = (p["c"] - self.pad) * self.bands.px_um
+            for b, k in enumerate(ks):
+                lms.append(dict(patch=pi, band=b, z=zv, d0_um=d0, f=f, iv_um=[float(self.bdep[b]), *iv_yx],
+                                ex_um=[ex_z_um(self.planes, (ly, lx), tdep[k], sign), ly * px, lx * px]))
+        d0m, fm = self._median_choice(lms, d0s, fs)
+        _, Y, X = self.bands.images.shape
+        A0 = pose_to_affine(mirror=mirror, rot_deg=rot_deg, scale=scale, f=fm, depth_sign=sign,
+                            centre_iv_um=np.array([0.0, (Y - 1) / 2, (X - 1) / 2]) * [1, self.bands.px_um, self.bands.px_um],
+                            centre_ex_um=[ex_z_um(self.planes, cen, d0m, sign), *centre_ex_yx_um])
+        Xs = np.array([l["iv_um"] for l in lms]).reshape(-1, 3)
+        Ys = np.array([l["ex_um"] for l in lms]).reshape(-1, 3)
+        keep = np.array([l["z"] >= self.lm_zmin for l in lms], bool)
+        A = A0
+        if keep.sum() >= 4:
+            A, keep = fit_affine_robust(Xs, Ys, keep=keep)
+        if keep.sum() < 4 or np.ptp(Xs[keep, 0]) < 30:
+            A, _ = fit_affine(Xs[keep], Ys[keep], base=A0)
+        for l, k in zip(lms, keep):
+            l["keep"] = bool(k)
+        return A, lms
+
+    @staticmethod
+    def _median_choice(lms, d0s, fs):
+        """Median (d0, f) over the patches' landmark choices; grid medians when there is no landmark."""
+        ch = {l["patch"]: (l["d0_um"], l["f"]) for l in lms}
+        if not ch:
+            return float(np.median(d0s)), float(np.median(fs))
+        d0m, fm = np.median(list(ch.values()), 0)
+        return float(d0m), float(fm)
+
+    def propose(self, prior: Prior, top_k: int) -> list[Hit]:
+        """Score every (mirror, scale, rot) of the prior grids, one hit per pose; rank by score, dedupe, keep top_k and fit
+        each one's landmark affine (rank 0 = best)."""
+        d0s, fs, _, _ = self._grids(prior)
+        grids = dict(rot_deg=prior.rotations(self.rot_step), scale=prior.lateral_scales(self.scale_ratio), f=fs, d0_um=d0s)
+        self._engine(warped_side(self.side, self._scale_px(grids["scale"].max())))
+        cands = []
+        for mirror in prior.mirrors():
+            for scale in grids["scale"]:
+                for rot in grids["rot_deg"]:
+                    s, cen, pz = self.score_pose(mirror, rot, scale, prior)
+                    if np.isfinite(s):
+                        cands.append(Hit(None, s, self.name, params=dict(
+                            mirror=bool(mirror), rot_deg=float(rot), scale=float(scale), centre_ex_um=cen, patch_z=pz)))
+        kept = dedupe(cands)[:top_k]
+        for rank, h in enumerate(kept):
+            p = h.params
+            h.affine, lms = self.landmark_affine(p["mirror"], p["rot_deg"], p["scale"], p["centre_ex_um"], prior)
+            p["d0_um"], p["f"] = self._median_choice(lms, d0s, fs)
+            p.update(edge=edge_flags({k: p[k] for k in grids}, grids, prior), landmarks=lms)
+            h.rank = rank
+        return kept
