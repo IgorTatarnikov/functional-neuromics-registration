@@ -54,10 +54,10 @@ def cells(vol: Volume, *, soma_um=8.0, thr_mad=5.0, mask=None, exclude_border=(1
 
 def tissue_mask(vol, *, smooth_px=(1, 12, 12), frac=0.4, erode_px=(1, 7, 7)):
     """Tissue = vol smoothed (gaussian sigma smooth_px [voxels]) > frac x median of its upper 70%, eroded by a box
-    erode_px [voxels]. Port of scripts/br_cells.ex_mask. Returns bool array."""
+    erode_px [voxels]. Port of scripts/br_cells.ex_mask. Returns a bool Volume on vol's grid."""
     d = ndi.gaussian_filter(np.asarray(vol.data, np.float32), smooth_px)
     thr = frac * np.median(d[d > np.percentile(d, 30)])
-    return ndi.binary_erosion(d > thr, np.ones(erode_px))
+    return Volume(ndi.binary_erosion(d > thr, np.ones(erode_px)), tuple(vol.voxel_um), vol.name)
 
 
 def pia_surface(mask: Volume, ex_pia_side) -> np.ndarray:

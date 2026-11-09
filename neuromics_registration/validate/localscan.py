@@ -6,7 +6,8 @@ Deviations from br_search.verify (besides those listed in score.py / refine.py):
   near seeds equal br_search's for the same seed.
 - Each null records its end distance to the refined hit and its tissue fraction; reconverged nulls (within
   reconverge_um of the refined hit) and off-tissue nulls (< min_tissue) are not competitors.
-- Three statuses ("pass" / "fail" / "undetermined" when fewer than min_valid nulls are valid) instead of raw numbers."""
+- Three statuses ("pass" / "fail" / "undetermined" when fewer than min_valid nulls are valid, or fewer than min_valid_far
+  far nulls are valid) instead of raw numbers."""
 import numpy as np
 
 from ..io import Grid, Volume
@@ -23,16 +24,17 @@ class LocalScanVerifier:
     tissue Volume in the ex frame. use_icp: scan + ICP refine (False = scan only). n_near / n_far nulls shifted
     near_um / far_um (lo, hi) um laterally from the hit's unrefined affine. reconverge_um: (lateral, z) um end-distance
     under which (both) a null counts as reconverged. min_tissue: min tissue fraction of a valid null. min_valid: fewer
-    valid nulls -> "undetermined". seed: rng seed, reset per hit."""
+    valid nulls -> "undetermined". min_valid_far: fewer valid far nulls -> "undetermined" (a small ex volume where the far
+    nulls fall off tissue must not pass on near nulls alone; n_far=0 skips this check). seed: rng seed, reset per hit."""
     name = "localscan"
 
     def __init__(self, iv_cells, iv_grid: Grid, ex_cells, ex_tissue: Volume, *, use_icp=True, n_near=30,
                  near_um=(30, 150), n_far=30, far_um=(200, 600), reconverge_um=(20.0, 10.0), min_tissue=0.5,
-                 min_valid=10, seed=0):
+                 min_valid=10, min_valid_far=10, seed=0):
         self.iv_cells = np.asarray(iv_cells, float); self.iv_grid = iv_grid; self.ex_tissue = ex_tissue
         self.scorer = MatchScorer(ex_cells); self.use_icp = use_icp; self.n_near = n_near; self.near_um = near_um
         self.n_far = n_far; self.far_um = far_um; self.reconverge_um = reconverge_um; self.min_tissue = min_tissue
-        self.min_valid = min_valid; self.seed = seed
+        self.min_valid = min_valid; self.min_valid_far = min_valid_far; self.seed = seed
 
     def _refine(self, A):
         return refine(A, self.iv_cells, self.scorer, self.iv_grid.centre_um, use_icp=self.use_icp)
@@ -53,8 +55,11 @@ class LocalScanVerifier:
             back = lat <= self.reconverge_um[0] and dz <= self.reconverge_um[1]
             nulls.append(NullResult(g, A0, A, z, lat, dz, tf, not back and tf >= self.min_tissue))
         valid = [x for x in nulls if x.valid]; notes = []
+        n_far_valid = sum(x.group == "far" for x in valid)
         if len(valid) < self.min_valid:
             status = "undetermined"; notes.append(f"{len(valid)} valid nulls < min_valid {self.min_valid}")
+        elif self.n_far and n_far_valid < self.min_valid_far:
+            status = "undetermined"; notes.append(f"{n_far_valid}/{self.n_far} valid far nulls < min_valid_far {self.min_valid_far}")
         else:
             status = "pass" if zs > max(x.score for x in valid) else "fail"
         near = [x.score for x in valid if x.group == "near"]; far = [x.score for x in valid if x.group == "far"]

@@ -7,6 +7,8 @@ import numpy as np
 
 @dataclass(frozen=True)
 class Prior:
+    """iv_pia_side is not applied by any proposer or verifier: they expect the in-vivo stack with slice 0 nearest the
+    pia, so pass it through nr.io.orient_invivo(iv, prior.iv_pia_side) right after loading."""
     ex_pia_side: Literal["z_min", "z_max"]
     iv_pia_side: Literal["first_slice", "last_slice"]
     lateral_scale: tuple[float, float] = (0.5, 2.0)      # ex um per in-vivo um, lateral

@@ -78,3 +78,13 @@ Three gaps are explained rather than exact:
 - Re-run the final whole-branch review.
 - Fix the `score_pose` defect and the pytest config first, then review.
 - Leave the branch as is.
+
+## Final review (2026-11-09, re-run): with fixes -> fix round 1 done
+
+Verdict: ready to merge with fixes. Full findings in the SDD ledger. Fixed in round 1:
+1. Far-null floor (user ruling): `LocalScanVerifier(min_valid_far=10)`. Fewer valid far nulls gives "undetermined"; `n_far=0` skips the check. The test now keeps near nulls on and asserts that the far floor alone blocks "pass". The 697L default chain had 24/30 valid far nulls, so it is unaffected.
+2. `iv_pia_side` is applied by `orient_invivo` in the documented flow. The `Prior` docstring says no stage applies it.
+3. The usage example in `__init__` now runs. `tissue_mask` returns a `Volume`. `tests/test_pipeline.py` runs the example on a synthetic stack stored last-slice-at-pia, and it fails if the flip is skipped.
+4. `[tool.pytest.ini_options]` sets testpaths and the npe2/pydantic warning filters. Bare `uv run pytest`: 21 passed, no warnings.
+
+Still open (should fix): `cells()` lacks the int16 offset and the in-vivo mask, the verifier is slow (~400 s per hit), the PatchNCC engine only grows, and `qc` calls `matplotlib.use("Agg")` on import. Minor items are listed in the ledger.

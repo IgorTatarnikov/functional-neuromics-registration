@@ -31,3 +31,7 @@ packages = ["neuromics_registration"]
 dev = [
     "pytest>=9.2.0",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning:npe2.*", "ignore::DeprecationWarning:pydantic.*"]  # napari plugin manifests (pydantic v1-style Field kwargs)
