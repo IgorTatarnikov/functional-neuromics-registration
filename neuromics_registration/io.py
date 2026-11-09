@@ -44,27 +44,46 @@ def read_tiff(path, voxel_um, name="", channel: int | None = None, channel_axis:
 
 
 def read_nd2(path, channel: int, bin_xy: int = 1, name="") -> Volume:
-    """Read one channel; voxel size (z, y, x) um from the nd2 metadata; mean-bin xy by bin_xy."""
+    """Read one channel plane by plane; voxel size (z, y, x) um from the nd2 metadata;
+    mean-bin xy by bin_xy as each plane arrives (peak memory ~ one binned channel)."""
     import nd2
     with nd2.ND2File(path) as f:
+        sz = f.sizes
+        nc = sz.get("C", 1)
+        if not 0 <= channel < nc:
+            raise ValueError(f"channel {channel} out of range, valid 0..{nc - 1}")
         vx, vy, vz = f.voxel_size()
-        ci = list(f.sizes).index("C")
-        a = np.asarray(f.asarray()).take(channel, axis=ci)
-    return globals()["bin_xy"](from_array(a, (vz, vy, vx), name or str(path)), bin_xy)
+        nz, ny, nx = sz.get("Z", 1), sz["Y"], sz["X"]
+        k = bin_xy
+        out = None
+        for z in range(nz):
+            a = np.asarray(f.read_frame(z))  # (C, Y, X), or (Y, X) without a C axis
+            if "C" in sz:
+                a = a[channel]
+            a = _bin_array(a[None], k)[0]
+            if out is None:
+                out = np.empty((nz,) + a.shape, a.dtype)
+            out[z] = a
+    return from_array(out, (vz, vy * k, vx * k), name or str(path))
+
+
+def _bin_array(d, k, chunk=8):
+    """Mean-bin y,x of a (z,y,x) array by k, z in chunks so the float32 temporary is one chunk."""
+    if k == 1:
+        return d
+    z, y, x = d.shape
+    y, x = y // k * k, x // k * k
+    out = np.empty((z, y // k, x // k), d.dtype)
+    for i in range(0, z, chunk):
+        m = d[i:i + chunk, :y, :x].astype(np.float32).reshape(-1, y // k, k, x // k, k).mean((2, 4))
+        out[i:i + chunk] = m.round() if np.issubdtype(d.dtype, np.integer) else m
+    return out
 
 
 def bin_xy(vol: Volume, k: int) -> Volume:
     """Mean-bin y and x by k (edge remainder cropped), as br_core.ex; dtype preserved."""
-    if k == 1:
-        return vol
-    d = vol.data
-    z, y, x = d.shape
-    y, x = y // k * k, x // k * k
-    m = d[:, :y, :x].astype(np.float32).reshape(z, y // k, k, x // k, k).mean((2, 4))
-    if np.issubdtype(d.dtype, np.integer):
-        m = m.round()
     vz, vy, vx = vol.voxel_um
-    return from_array(m.astype(d.dtype), (vz, vy * k, vx * k), vol.name)
+    return from_array(_bin_array(vol.data, k), (vz, vy * k, vx * k), vol.name)
 
 
 def orient_invivo(vol: Volume, iv_pia_side: str) -> Volume:

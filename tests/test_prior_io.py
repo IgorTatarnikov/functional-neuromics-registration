@@ -23,3 +23,12 @@ def test_orient_invivo_flips_last_slice():
     assert orient_invivo(v, "last_slice").data[0, 0, 0] == 3
     assert orient_invivo(v, "first_slice").data[0, 0, 0] == 0
     assert np.allclose(v.grid.centre_um, (0, 1.0, 1.0))
+
+
+def test_bin_xy_means_and_voxel():
+    from neuromics_registration.io import bin_xy
+    d = np.arange(2 * 5 * 7, dtype=np.uint16).reshape(2, 5, 7)
+    b = bin_xy(from_array(d, (3.0, 1.0, 1.0)), 2)
+    assert b.data.shape == (2, 2, 3) and b.data.dtype == np.uint16 and b.voxel_um == (3.0, 2.0, 2.0)
+    assert b.data[0, 0, 0] == round(d[0, :2, :2].mean())
+    assert bin_xy(from_array(d, (3.0, 1.0, 1.0)), 1).data is d
