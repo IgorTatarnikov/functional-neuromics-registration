@@ -1,0 +1,178 @@
+"""QC figures and the run report. Figures: Agg backend, 200 dpi, um axes, closed after saving.
+Overlay convention: ex is resampled into the in-vivo frame through the affine (in-vivo um -> ex um)."""
+import json
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+from scipy import ndimage as ndi
+
+from .io import Grid, Volume
+from .transform import apply
+
+DPI, FS = 200, 14
+
+
+def _step(grid: Grid, max_px) -> int:
+    return max(1, int(np.ceil(max(grid.shape[1:]) / max_px)))
+
+
+def resample_ex_to_iv(ex: Volume, A, iv_grid: Grid, *, max_px=512) -> np.ndarray:
+    """ex sampled on the in-vivo grid (lateral stride so ny, nx <= max_px) through A; linear, 0 outside.
+    Returns (nz, ny', nx') float32. Lateral stride s: in-vivo voxel (j, k) sits at (j*s*vy, k*s*vx) um."""
+    s = _step(iv_grid, max_px)
+    nz, ny, nx = iv_grid.shape
+    vz, vy, vx = iv_grid.voxel_um
+    yy, xx = np.meshgrid(np.arange(0, ny, s) * vy, np.arange(0, nx, s) * vx, indexing="ij")
+    ex_data, ex_vox = np.asarray(ex.data, np.float32), np.asarray(ex.voxel_um, float)
+    out = np.empty((nz, *yy.shape), np.float32)
+    for i in range(nz):
+        P = np.stack([np.full(yy.size, i * vz), yy.ravel(), xx.ravel()], 1)
+        idx = apply(A, P) / ex_vox
+        out[i] = ndi.map_coordinates(ex_data, idx.T, order=1, mode="constant", cval=0.0).reshape(yy.shape)
+    return out
+
+
+def _norm(a):
+    lo, hi = np.percentile(a, (1, 99.5))
+    return np.clip((a - lo) / max(hi - lo, 1e-9), 0, 1)
+
+
+def _save(fig, path) -> Path:
+    path = Path(path)
+    fig.savefig(path, dpi=DPI, bbox_inches="tight")
+    plt.close(fig)
+    return path
+
+
+def detections_figure(vol, pts_um, path, *, z_um=None, slab_um=15.0) -> Path:
+    """MIP of the slab [z_um, z_um + slab_um) (um; default the volume's middle) with detected points (N,3 um) circled."""
+    vz, vy, vx = vol.voxel_um
+    nz, ny, nx = vol.data.shape
+    z0 = nz * vz / 2 - slab_um / 2 if z_um is None else z_um
+    k0, k1 = int(z0 / vz), max(int(z0 / vz) + 1, int((z0 + slab_um) / vz))
+    img = _norm(np.asarray(vol.data[k0:k1], np.float32).max(0))
+    pts = np.asarray(pts_um, float).reshape(-1, 3)
+    pts = pts[(pts[:, 0] >= z0) & (pts[:, 0] < z0 + slab_um)]
+    fig, ax = plt.subplots(figsize=(8, 8))
+    ax.imshow(img, cmap="gray", extent=(0, nx * vx, ny * vy, 0))
+    ax.scatter(pts[:, 2], pts[:, 1], s=120, facecolors="none", edgecolors="red", linewidths=1)
+    ax.set_xlabel("x (um)", fontsize=FS); ax.set_ylabel("y (um)", fontsize=FS)
+    ax.set_title(f"{vol.name} z {z0:.0f}-{z0 + slab_um:.0f} um, {len(pts)} cells", fontsize=FS)
+    ax.tick_params(labelsize=FS)
+    return _save(fig, path)
+
+
+def overlay_figure(iv: Volume, ex: Volume, A, path, *, n_bands=3, title="") -> Path:
+    """Rows = n_bands equal depth bands (MIP each) + a full MIP; columns = in-vivo | ex at A | merge (in-vivo green, ex magenta)."""
+    s = _step(iv.grid, 512)
+    a = np.asarray(iv.data[:, ::s, ::s], np.float32)
+    b = resample_ex_to_iv(ex, A, iv.grid, max_px=512)
+    nz = a.shape[0]
+    edges = np.linspace(0, nz, n_bands + 1).astype(int)
+    rows = [(f"z {edges[i] * iv.voxel_um[0]:.0f}-{edges[i + 1] * iv.voxel_um[0]:.0f} um", edges[i], max(edges[i + 1], edges[i] + 1))
+            for i in range(n_bands)] + [("all", 0, nz)]
+    ext = (0, a.shape[2] * s * iv.voxel_um[2], a.shape[1] * s * iv.voxel_um[1], 0)
+    fig, axs = plt.subplots(len(rows), 3, figsize=(15, 5 * len(rows)), squeeze=False)
+    for r, (lab, k0, k1) in enumerate(rows):
+        pa, pb = _norm(a[k0:k1].max(0)), _norm(b[k0:k1].max(0))
+        merge = np.stack([pb, pa, pb], -1)
+        for c, (im, name) in enumerate(((pa, "in-vivo"), (pb, "ex"), (merge, "merge: in-vivo green, ex magenta"))):
+            ax = axs[r, c]
+            ax.imshow(im, cmap="gray" if im.ndim == 2 else None, extent=ext)
+            ax.set_title(f"{name} {lab}", fontsize=FS); ax.tick_params(labelsize=FS)
+            ax.set_xlabel("x (um)", fontsize=FS)
+            if c == 0: ax.set_ylabel("y (um)", fontsize=FS)
+    if title: fig.suptitle(title, fontsize=FS + 2)
+    fig.tight_layout(rect=(0, 0, 1, 0.98))
+    return _save(fig, path)
+
+
+def null_strip_figure(verdict, path) -> Path:
+    """Refined hit score (line) vs near / far null scores. Filled = valid, hollow = off tissue (tissue_fraction < 0.5),
+    x = reconverged (not valid but on tissue)."""
+    fig, ax = plt.subplots(figsize=(7, 6))
+    rng = np.random.default_rng(0)
+    seen = set()
+    for g, x in (("near", 0), ("far", 1)):
+        for n in (n for n in verdict.nulls if n.group == g):
+            xs = x + rng.uniform(-0.15, 0.15)
+            if n.valid: kind, kw = "valid", dict(marker="o", c="C0")
+            elif n.tissue_fraction >= 0.5: kind, kw = "reconverged", dict(marker="x", c="C3")
+            else: kind, kw = "off tissue", dict(marker="o", facecolors="none", edgecolors="C7")
+            ax.scatter(xs, n.score, s=60, label=None if kind in seen else kind, **kw); seen.add(kind)
+    ax.axhline(verdict.refined_score, color="k", ls="--", label=f"hit {verdict.refined_score:.3g}")
+    ax.set_xticks([0, 1], ["near", "far"]); ax.set_xlim(-0.6, 1.6)
+    ax.set_ylabel("refined score", fontsize=FS); ax.tick_params(labelsize=FS)
+    ax.set_title(f"{verdict.hit.proposer} #{verdict.hit.rank}: {verdict.status}", fontsize=FS)
+    ax.legend(fontsize=FS - 2)
+    return _save(fig, path)
+
+
+def _group_stats(v, g):
+    ns = [n for n in v.nulls if n.group == g]
+    sc = [n.score for n in ns if n.valid]
+    return dict(count=len(ns), valid=len(sc), max=max(sc) if sc else None, median=float(np.median(sc)) if sc else None,
+                raw_max=max((n.score for n in ns), default=None))
+
+
+def _f(x, fmt=".3g"):
+    return "-" if x is None else format(x, fmt)
+
+
+def _hit_dict(h):
+    return dict(affine=np.asarray(h.affine).tolist(), score=float(h.score), proposer=h.proposer, rank=h.rank, params=h.params)
+
+
+def report(verdicts, iv, ex, out_dir, *, prior, hits_by_proposer, n_overlays=3) -> Path:
+    """Write SUMMARY.md, run.json and numbered PNGs (01_overlay_<proposer>_<rank>.png, 02_nulls_...) into out_dir.
+    Verdicts are ordered passed first, then the rest, each by refined score; the top n_overlays get figures."""
+    out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
+    vs = sorted(verdicts, key=lambda v: (v.status != "pass", -v.refined_score))
+    figs = []
+    for v in vs[:n_overlays]:
+        tag = f"{v.hit.proposer}_{v.hit.rank}"
+        o = overlay_figure(iv, ex, v.refined_affine, out / f"01_overlay_{tag}.png",
+                           title=f"{tag} {v.status} refined score {v.refined_score:.3g}")
+        n = null_strip_figure(v, out / f"02_nulls_{tag}.png")
+        figs.append((tag, o.name, n.name))
+
+    L = ["# Registration run", "", "## Prior", ""]
+    L += [f"- {k}: {val}" for k, val in vars(prior).items() if k != "notes"]
+    L += [f"- notes: {prior.notes}", "", "## Proposer top-K (scores are proposer-internal, never compared across proposers)", ""]
+    for name, hits in hits_by_proposer.items():
+        L += [f"### {name}", "", "| rank | score | mirror | rot_deg | scale | f | centre_ex_um | edge |", "|---|---|---|---|---|---|---|---|"]
+        for h in hits:
+            p = h.params
+            edge = ", ".join(p.get("edge", [])) or "-"
+            L.append(f"| {h.rank} | {h.score:.4g} | {p.get('mirror')} | {_f(p.get('rot_deg'), '.1f')} | {_f(p.get('scale'), '.3f')} "
+                     f"| {_f(p.get('f'), '.3f')} | {np.round(p.get('centre_ex_um', []), 0).tolist()} | {edge} |")
+        L.append("")
+    L += ["## Verdicts (passed first, then by refined score)", "",
+          "| proposer | rank | status | refined score | near n/valid/max/median/raw max | far n/valid/max/median/raw max | notes |",
+          "|---|---|---|---|---|---|---|"]
+    stats = {}
+    for v in vs:
+        st = {g: _group_stats(v, g) for g in ("near", "far")}
+        stats[id(v)] = st
+        cell = lambda s: f"{s['count']}/{s['valid']}/{_f(s['max'])}/{_f(s['median'])}/{_f(s['raw_max'])}"
+        L.append(f"| {v.hit.proposer} | {v.hit.rank} | {v.status} | {v.refined_score:.4g} | {cell(st['near'])} | {cell(st['far'])} "
+                 f"| {'; '.join(v.notes) or '-'} |")
+    L += ["", "## Figures", ""]
+    for tag, o, n in figs:
+        L += [f"### {tag}", f"![overlay]({o})", f"![nulls]({n})", ""]
+    (out / "SUMMARY.md").write_text("\n".join(L))
+
+    run = dict(prior={k: val for k, val in vars(prior).items()},
+               hits_by_proposer={k: [_hit_dict(h) for h in hs] for k, hs in hits_by_proposer.items()},
+               verdicts=[dict(hit=_hit_dict(v.hit), refined_affine=np.asarray(v.refined_affine).tolist(),
+                              refined_score=float(v.refined_score), status=v.status, notes=v.notes, null_stats=stats[id(v)],
+                              nulls=[dict(group=n.group, seed_affine=np.asarray(n.seed_affine).tolist(),
+                                          refined_affine=np.asarray(n.refined_affine).tolist(), score=float(n.score),
+                                          end_lat_um=float(n.end_lat_um), end_z_um=float(n.end_z_um),
+                                          tissue_fraction=float(n.tissue_fraction), valid=bool(n.valid)) for n in v.nulls])
+                         for v in vs])
+    (out / "run.json").write_text(json.dumps(run, indent=1, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o)))
+    return out / "SUMMARY.md"
