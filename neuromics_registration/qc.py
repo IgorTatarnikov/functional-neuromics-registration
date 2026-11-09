@@ -79,14 +79,14 @@ def overlay_figure(iv: Volume, ex: Volume, A, path, *, n_bands=3, title="") -> P
     for r, (lab, k0, k1) in enumerate(rows):
         pa, pb = _norm(a[k0:k1].max(0)), _norm(b[k0:k1].max(0))
         merge = np.stack([pb, pa, pb], -1)
-        for c, (im, name) in enumerate(((pa, "in-vivo"), (pb, "ex"), (merge, "merge: in-vivo green, ex magenta"))):
+        for c, (im, name) in enumerate(((pa, "in-vivo"), (pb, "ex"), (merge, "merge (iv green / ex magenta)"))):
             ax = axs[r, c]
             ax.imshow(im, cmap="gray" if im.ndim == 2 else None, extent=ext)
-            ax.set_title(f"{name} {lab}", fontsize=FS); ax.tick_params(labelsize=FS)
+            ax.set_title(f"{name}\n{lab}", fontsize=FS); ax.tick_params(labelsize=FS)
             ax.set_xlabel("x (um)", fontsize=FS)
             if c == 0: ax.set_ylabel("y (um)", fontsize=FS)
-    if title: fig.suptitle(title, fontsize=FS + 2)
-    fig.tight_layout(rect=(0, 0, 1, 0.98))
+    if title: fig.suptitle(title, fontsize=FS + 2, y=1.0)
+    fig.tight_layout(rect=(0, 0, 1, 0.97))
     return _save(fig, path)
 
 
