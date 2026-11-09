@@ -191,14 +191,21 @@ whether it is necessary is unverified); rotation step 3°.
 **LocalScanVerifier** (`br_search.Scorer/local_scan/icp/refine/verify`):
 - `match_z`: mutual NN at 5 µm with metric weights W=(0.5,1,1); chance p_i from the ex density in a 15 µm ball;
   `z = (matched − Σp) / sqrt(Σp(1−p))`.
-- `local_scan`: ±20 µm lateral (5 µm), ±10 µm depth (5 µm), ±3° (1.5°) about the FOV centre, i.e. 2025 poses. ICP (radii 10, 7, 5;
-  ≥ 20 pairs) is optional and off by default.
+- Refine chain (default = the synthesis report's working form): `local_scan` (±20 µm lateral in 5 µm steps, ±10 µm depth in 5 µm steps,
+  ±3° in 1.5° steps about the FOV centre, i.e. 2025 poses), **then** cell ICP (radii 10, 7, 5; ≥ 20 pairs; `br_search.icp`). The score is the
+  max of the scan and post-ICP scores. ICP is on by default because landmark seeds carry grid-step tilt/scale/f errors that the scan alone does
+  not fix (695R synthetic: scan 13.0 vs truth 34). `icp=False` reproduces the scan-only form. The hit and every null always use the same chain.
 - Nulls: 30 near seeds (hit shifted 30–150 µm laterally, random direction) **and** 30 far seeds (200–600 µm). Both go through the identical refine.
   Report for each null where it converged and how far that is from the refined hit; a null ending within the hit's basin is flagged
   "reconverged" and is not a competitor. Report the fraction of each null FOV inside ex tissue, because far nulls on a small ex volume
   fall off the tissue and score falsely low.
-- **Pass rule**: refined hit score > max of the far nulls that did not reconverge and have ≥ 50% tissue overlap. Near nulls are reported;
-  a near null far above the far nulls is noted as "truth may be close". (The 50% threshold is my call.)
+- **Valid null**: did not reconverge (end point > 20 µm lateral / 10 µm z from the refined hit) and ≥ 50% of its mapped FOV lies in ex tissue.
+- **Pass rule**: `Verdict.status` is one of `"pass" | "fail" | "undetermined"`. Pass = refined hit score > max over **all valid nulls,
+  near and far**. Fail = some valid null scores at least as high. Undetermined = fewer than 10 valid nulls (e.g. a small ex volume where far
+  seeds fall off the tissue). Report the hit, max, median and count for each null group separately. A near null far above the far nulls
+  is flagged "truth may be close".
+- **Grid-edge flag** (the release rule is not automated): any top-K hit whose scale, f, depth or rotation lies on the edge of its Prior range
+  is flagged in the Hit, `SUMMARY.md` and QC as "widen this range and re-run". 697L only solved after f was extended below its 0.6 floor.
 
 ## 6. QC (`qc.py`)
 
@@ -225,7 +232,10 @@ plus spurious cells; rendered Gaussian-blob volumes with noise for the image pat
 
 `scripts/parity_697L.py` runs the package on 697L (Brant, `derivatives/alignment_697L/`) and compares with the script results:
 - PatchNCC gate at the known lateral pose (`slab/ncc_gate.json`: truth rot 191.7, um 0.771; best 29.17 vs runner-up rotations).
-- CellFFT search top hits vs `v/search_green_ch1*.json`, and the verifier on the final hit vs `v/fit_final.json`.
+- CellFFT search top hits vs `v/search_green_ch1.json` / `v/search_green_ch1_fine.json`.
+- Verifier, scan-only (`icp=False`) on that hit vs `v/fit_search_green_ch1_flow_0.json` (scan 41.67, near-null max 9.94). Default chain
+  (scan + ICP) vs `v/fit_final.json` (ICP 50.0, ICP-null max 3.7; made by `br_fit.py` from fine-search hit #0, so compare the order of
+  magnitude and the pass margin, not exact numbers).
 - Optional second: IAA1145942 PatchNCC (8.12 vs 3.71, `alignment_IAA1145942/v2/patchvote_real_green.json`).
 Results go to `derivatives/neuromics_parity/` with a SUMMARY.md. Numbers within a few percent count as parity; larger differences
 must be explained before v1 is called done.
@@ -241,6 +251,7 @@ must be explained before v1 is called done.
 
 - Import name `neuromics_registration`, in `src/` in this repo. The branch comes off `pvb062-v3`, not `main`, because `main` lacks the reference scripts.
 - Features are bound at proposer/validator construction, so `propose(prior, top_k)` and `verify(hits, prior)` are uniform.
-- The pass rule uses far nulls, with reconvergence and ≥ 50% tissue-overlap filters; near nulls are reported only.
-- ICP is off by default in the verifier (the 697L recipe), with a flag to turn it on.
+- Pass rule: beat all valid nulls (near + far, reconvergence and ≥ 50% tissue filters), with a third status "undetermined" if fewer than 10 are valid.
+- Verifier refine = local scan then ICP by default (synthesis working form); `icp=False` gives the scan-only form.
+- Grid-edge hits are flagged for the user to widen; nothing re-runs automatically.
 - Parity on 697L for both proposers (one loader), and IAA1145942 optional.
