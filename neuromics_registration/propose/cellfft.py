@@ -8,7 +8,21 @@ Piece maps are max-pooled and summed; the top peaks per pose are deduped and eac
 per-piece landmarks (best offset near the peak at the piece centroid) fitted by least squares (tilt + shear).
 
 br_search options not ported (add when needed): ANISO (in-vivo y/x pixel aspect grid), IVTILT (in-vivo pia slope),
-LPRIOR (FOV centre restricted to dense ex cell areas)."""
+LPRIOR (FOV centre restricted to dense ex cell areas), EXFLAT (ex pia flattening), IVROI / PGRID (in-vivo crop / piece grid).
+
+Deviations from br_search:
+- ZPRIOR is pia-relative: Prior.depth_window_um (lo, hi) = ex depth below the pia of slice 0 at the FOV centre, so ex z
+  lies in sort(ex_pia_z_um + depth_sign * [lo, hi]); needs ex_pia_z_um. Hits whose z_slice0_ex is within one pooled
+  z-block (pool[0] * voxel_um) of a window bound get "depth" in params["edge"].
+- top_k replaces the fixed cap of 30 (also in PER mode, where br_search kept every hit); landmarks are fitted only for
+  the hits that survive dedupe / per_combo / top_k (same output).
+- Pad from the prior grids (max f, max scale) plus a tilt term 2 * max|tilt| * lateral extent (br_search: no tilt term).
+- Ex volume shape per axis int(extent_um / voxel_um) + 1 (br_search: (nz - 1) * dz in z and a square y/x).
+- Landmarks -> transform.fit_affine with the grid-pose affine as base: < 4 pieces = base + mean offset, < 30 um z
+  spread = lateral rows only (br_search: raw lstsq).
+- Non-finite peaks (fully masked map) are dropped instead of stored as -inf hits.
+- The per-combo key includes tilt: (mirror, scale, f, tilt).
+- score_pose takes prior= (depth sign and pad = map origin); default = the prior of the last propose()."""
 import numpy as np
 
 from ..io import Grid
@@ -196,7 +210,10 @@ class CellFFT:
                 del z
             h.affine, _ = fit_affine(X, Y, base=h.affine)
             h.rank = rank
-            p.update(edge=edge_flags({a: p[a] for a in grids}, grids, prior), combo_z=float(cz[combo_key(h)]),
-                     z_slice0_ex=float(h.affine[0] @ np.r_[self.iv_grid.centre_um, 1]),
+            z0 = float(h.affine[0] @ np.r_[self.iv_grid.centre_um, 1])
+            edge = edge_flags({a: p[a] for a in grids}, grids, prior)
+            if zwin is not None and np.abs(zwin - z0).min() <= P[0] * vx:
+                edge.append("depth")
+            p.update(edge=edge, combo_z=float(cz[combo_key(h)]), z_slice0_ex=z0,
                      landmarks_iv=np.array(X), landmarks_ex=np.array(Y))
         return kept
