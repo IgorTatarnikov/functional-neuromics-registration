@@ -1,0 +1,63 @@
+"""LocalScanVerifier: refine each hit locally, refine near and far null seeds the same way, pass = the refined hit beats
+every valid null (port of br_search.verify; spec section 5).
+
+Deviations from br_search.verify (besides those listed in score.py / refine.py):
+- Far nulls (200-600 um) in addition to the 30 near nulls (30-150 um); same rng stream, near seeds drawn first, so the
+  near seeds equal br_search's for the same seed.
+- Each null records its end distance to the refined hit and its tissue fraction; reconverged nulls (within
+  reconverge_um of the refined hit) and off-tissue nulls (< min_tissue) are not competitors.
+- Three statuses ("pass" / "fail" / "undetermined" when fewer than min_valid nulls are valid) instead of raw numbers."""
+import numpy as np
+
+from ..io import Grid, Volume
+from ..prior import Prior
+from ..propose.base import Hit
+from .base import NullResult, Verdict
+from .nulls import end_distance, null_seeds, tissue_fraction
+from .refine import refine
+from .score import MatchScorer
+
+
+class LocalScanVerifier:
+    """iv_cells: (N,3) in-vivo um (z = depth below slice 0, y, x) on iv_grid; ex_cells: (M,3) ex um; ex_tissue: bool
+    tissue Volume in the ex frame. use_icp: scan + ICP refine (False = scan only). n_near / n_far nulls shifted
+    near_um / far_um (lo, hi) um laterally from the hit's unrefined affine. reconverge_um: (lateral, z) um end-distance
+    under which (both) a null counts as reconverged. min_tissue: min tissue fraction of a valid null. min_valid: fewer
+    valid nulls -> "undetermined". seed: rng seed, reset per hit."""
+    name = "localscan"
+
+    def __init__(self, iv_cells, iv_grid: Grid, ex_cells, ex_tissue: Volume, *, use_icp=True, n_near=30,
+                 near_um=(30, 150), n_far=30, far_um=(200, 600), reconverge_um=(20.0, 10.0), min_tissue=0.5,
+                 min_valid=10, seed=0):
+        self.iv_cells = np.asarray(iv_cells, float); self.iv_grid = iv_grid; self.ex_tissue = ex_tissue
+        self.scorer = MatchScorer(ex_cells); self.use_icp = use_icp; self.n_near = n_near; self.near_um = near_um
+        self.n_far = n_far; self.far_um = far_um; self.reconverge_um = reconverge_um; self.min_tissue = min_tissue
+        self.min_valid = min_valid; self.seed = seed
+
+    def _refine(self, A):
+        return refine(A, self.iv_cells, self.scorer, self.iv_grid.centre_um, use_icp=self.use_icp)
+
+    def verify(self, hits: list[Hit], prior: Prior) -> list[Verdict]:
+        """One Verdict per hit, in input order. prior is unused (uniform Validator interface)."""
+        return [self._verify_one(h) for h in hits]
+
+    def _verify_one(self, hit: Hit) -> Verdict:
+        rng = np.random.default_rng(self.seed); c = self.iv_grid.centre_um
+        zs, A2 = self._refine(hit.affine)
+        seeds = [("near", A) for A in null_seeds(hit.affine, rng, self.n_near, self.near_um)]
+        seeds += [("far", A) for A in null_seeds(hit.affine, rng, self.n_far, self.far_um)]
+        nulls = []
+        for g, A0 in seeds:
+            z, A = self._refine(A0); lat, dz = end_distance(A, A2, c)
+            tf = tissue_fraction(A, self.iv_grid, self.ex_tissue)
+            back = lat <= self.reconverge_um[0] and dz <= self.reconverge_um[1]
+            nulls.append(NullResult(g, A0, A, z, lat, dz, tf, not back and tf >= self.min_tissue))
+        valid = [x for x in nulls if x.valid]; notes = []
+        if len(valid) < self.min_valid:
+            status = "undetermined"; notes.append(f"{len(valid)} valid nulls < min_valid {self.min_valid}")
+        else:
+            status = "pass" if zs > max(x.score for x in valid) else "fail"
+        near = [x.score for x in valid if x.group == "near"]; far = [x.score for x in valid if x.group == "far"]
+        if near and far and max(near) > 2 * max(far):
+            notes.append("truth may be close")
+        return Verdict(hit, A2, zs, status, nulls, notes)

@@ -1,0 +1,29 @@
+from neuromics_registration.prior import Prior
+from neuromics_registration.propose.base import Hit
+from neuromics_registration.synth import make_pair
+from neuromics_registration.transform import apply, rotate_about
+from neuromics_registration.validate import LocalScanVerifier
+
+
+def _perturbed(s):
+    A = rotate_about(s.truth, 2.0, apply(s.truth, [s.iv_grid.centre_um])[0, 1:]); A[:3, 3] += (5.0, 7.0, -7.0); return A
+
+
+def _hit(A): return Hit(affine=A, score=0.0, proposer="test")
+
+
+def test_verifier_pass_and_fail():
+    big = dict(ex_extent_um=(300, 1400, 1400))
+    s = make_pair(seed=5, keep=0.3, **big); n = make_pair(seed=5, keep=0.0, **big)
+    prior = Prior(ex_pia_side="z_max", iv_pia_side="first_slice")
+    v = LocalScanVerifier(s.iv_cells, s.iv_grid, s.ex_cells, s.ex_tissue, n_near=10, n_far=10, min_valid=5)
+    good = v.verify([_hit(_perturbed(s))], prior)[0]
+    assert good.status == "pass" and good.refined_score > max(x.score for x in good.nulls if x.valid)
+    vn = LocalScanVerifier(n.iv_cells, n.iv_grid, n.ex_cells, n.ex_tissue, n_near=10, n_far=10, min_valid=5)
+    assert vn.verify([_hit(n.truth)], prior)[0].status == "fail"
+
+
+def test_verifier_undetermined_on_small_ex():
+    s = make_pair(seed=6, keep=0.3, ex_extent_um=(300, 400, 400))
+    v = LocalScanVerifier(s.iv_cells, s.iv_grid, s.ex_cells, s.ex_tissue, n_near=0, n_far=10, min_valid=5)
+    assert v.verify([_hit(_perturbed(s))], Prior(ex_pia_side="z_max", iv_pia_side="first_slice"))[0].status == "undetermined"
