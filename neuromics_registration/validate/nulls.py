@@ -1,4 +1,4 @@
-"""Null seeds, reconvergence distance and tissue overlap for the local-scan verifier."""
+"""Null seeds, reconvergence distance and tissue overlap for the verifier."""
 import numpy as np
 
 from ..io import Grid, Volume

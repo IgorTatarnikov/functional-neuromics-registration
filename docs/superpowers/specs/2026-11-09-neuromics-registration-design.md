@@ -39,7 +39,7 @@ ex_cells = nr.detect.cells(ex, soma_um=8.0, mask=ex_tissue)
 hits_cells = nr.propose.CellFFT(iv_cells, ex_cells, ex_tissue).propose(prior, top_k=20)
 hits_ncc   = nr.propose.PatchNCC(nr.detect.invivo_bands(iv), nr.detect.exvivo_planes(ex, ex_tissue, prior)).propose(prior, top_k=20)
 
-verdicts = nr.validate.LocalScanVerifier(iv_cells, ex_cells).verify(hits_cells + hits_ncc, prior)
+verdicts = nr.validate.DescentVerifier(iv_cells, iv.grid, ex_cells, ex_tissue).verify(hits_cells + hits_ncc, prior)
 nr.qc.report(verdicts, iv, ex, out_dir="derivatives/<dataset>/neuromics_run1")
 ```
 
@@ -104,10 +104,9 @@ neuromics_registration/        (repo root, flat layout)
     patchncc.py  PatchNCC
   validate/
     base.py      Verdict dataclass, Validator protocol
-    score.py     match_z (density-corrected cell-match z), mutual_nn
-    refine.py    local_scan, icp
+    descent.py   DensityScore (133 direct z), descend (coordinate descent)
     nulls.py     null_seeds(near / far), reconvergence distance, tissue-overlap check
-    localscan.py LocalScanVerifier
+    verifier.py  DescentVerifier
   synth.py       synthetic pairs with a known affine (points and rendered volumes)
   qc.py          detection MIPs, overlay at a pose, null strip, report (markdown + numbered PNGs)
 tests/           4 tests (§7)
@@ -187,6 +186,11 @@ rotation step 2°; grids from the Prior. Options kept but off by default: TILTS,
 **PatchNCC** (`101_br_ncc.py` + `iaa2_search.Search`): Padfield masked NCC by FFT; 3×3 overlapping patches of `PS=192` px;
 `MIN_OV 0.7`; per patch the max over (d0, f, drift); D0 0–160 step 10 µm, FS from the Prior, DRIFT 0.1 ex µm per *slice* by default (= 0.05 per in-vivo µm at 2 µm slices; 101's FS are per slice too) (697L needed it;
 whether it is necessary is unverified); rotation step 3°.
+
+> **Superseded 2026-11-09 (user ruling after the final review):** the refine below (local scan + ICP, mutual-NN match_z) is replaced
+> by `DescentVerifier`: coarse-to-fine coordinate descent on 133 refine2's direct density score (`validate/descent.py`), with
+> drift and f added to the swept parameters. The local scan cost ~400 s per hit on 697L; the descent ~16 s. Nulls, validity and
+> the pass rule below are unchanged, plus `min_valid_far` (fewer valid far nulls -> undetermined).
 
 **LocalScanVerifier** (`br_search.Scorer/local_scan/icp/refine/verify`):
 - `match_z`: mutual NN at 5 µm with metric weights W=(0.5,1,1); chance p_i from the ex density in a 15 µm ball;

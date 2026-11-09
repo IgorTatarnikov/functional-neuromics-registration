@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from neuromics_registration.detect import exvivo_planes, invivo_bands, pia_surface
 from neuromics_registration.prior import Prior
@@ -35,3 +36,16 @@ def test_fit_landmarks_two_patches_falls_back_to_base_plus_offset():
     want = base.copy(); want[:3, 3] += (Y - apply(base, X)).mean(0)
     assert keep.all()
     np.testing.assert_allclose(A, want, atol=1e-9)
+
+
+def test_score_pose_independent_of_engine_size(gpu):
+    """A larger engine left over from an earlier call (bigger FFT) must not change score_pose."""
+    s = make_pair(seed=4, render=True, mirror=True, rot_deg=200.0, keep=0.6, ex_extent_um=(260, 600, 600))
+    planes = exvivo_planes(s.ex, s.ex_tissue, pia_surface(s.ex_tissue, "z_max"), "z_max", px_um=4.0)
+    prior = Prior(ex_pia_side="z_max", iv_pia_side="first_slice", mirror=True, lateral_scale=(0.8, 0.8), axial_factor=(0.8, 1.0))
+    bands = invivo_bands(s.iv, band_slices=30)
+    a = PatchNCC(bands, planes, d0_um=(20, 70, 10))
+    b = PatchNCC(bands, planes, d0_um=(20, 70, 10)); b._engine(400)  # sized as for a much larger scale
+    for rot in (0.0, 45.0, 135.0, 200.0, 290.0):
+        sa, ca, za = a.score_pose(True, rot, 0.8, prior); sb, cb, zb = b.score_pose(True, rot, 0.8, prior)
+        assert sa == pytest.approx(sb, abs=1e-3) and np.allclose(ca, cb) and np.allclose(za, zb, atol=1e-3)

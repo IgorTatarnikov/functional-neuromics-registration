@@ -1,7 +1,9 @@
-"""LocalScanVerifier: refine each hit locally, refine near and far null seeds the same way, pass = the refined hit beats
-every valid null (port of br_search.verify; spec section 5).
+"""DescentVerifier: refine each hit by coordinate descent on the direct density score (validate/descent.py, port of 133
+refine2), refine near and far null seeds the same way, pass = the refined hit beats every valid null (null logic: port of
+br_search.verify).
 
-Deviations from br_search.verify (besides those listed in score.py / refine.py):
+Deviations from br_search.verify:
+- Refine = coarse-to-fine coordinate descent on the density score (br_search: local grid scan of the mutual-NN match z, then ICP).
 - Far nulls (200-600 um) in addition to the 30 near nulls (30-150 um); same rng stream, near seeds drawn first, so the
   near seeds equal br_search's for the same seed.
 - Each null records its end distance to the refined hit and its tissue fraction; reconverged nulls (within
@@ -14,30 +16,37 @@ from ..io import Grid, Volume
 from ..prior import Prior
 from ..propose.base import Hit
 from .base import NullResult, Verdict
+from .descent import DensityScore, descend
 from .nulls import end_distance, null_seeds, tissue_fraction
-from .refine import refine
-from .score import MatchScorer
+
+LEVELS = (((10.0, 20.0, 20.0), (30.0, 60.0, 60.0)), ((6.0, 8.0, 8.0), (15.0, 30.0, 30.0)), ((5.0, 4.0, 4.0), (15.0, 30.0, 30.0)))
 
 
-class LocalScanVerifier:
+class DescentVerifier:
     """iv_cells: (N,3) in-vivo um (z = depth below slice 0, y, x) on iv_grid; ex_cells: (M,3) ex um; ex_tissue: bool
-    tissue Volume in the ex frame. use_icp: scan + ICP refine (False = scan only). n_near / n_far nulls shifted
+    tissue Volume in the ex frame. levels: ((sigma_um, sigma_density_um), ...) (z, y, x) um K / D kernels, coarse to fine; one
+    descent per level, each from the last (the final level is 133's kernel; the coarse ones widen the capture from ~10 to ~30 um
+    on 697L). descent_kw: keywords for descent.descend (windows, shift, limits). n_near / n_far nulls shifted
     near_um / far_um (lo, hi) um laterally from the hit's unrefined affine. reconverge_um: (lateral, z) um end-distance
     under which (both) a null counts as reconverged. min_tissue: min tissue fraction of a valid null. min_valid: fewer
     valid nulls -> "undetermined". min_valid_far: fewer valid far nulls -> "undetermined" (a small ex volume where the far
     nulls fall off tissue must not pass on near nulls alone; n_far=0 skips this check). seed: rng seed, reset per hit."""
-    name = "localscan"
+    name = "descent"
 
-    def __init__(self, iv_cells, iv_grid: Grid, ex_cells, ex_tissue: Volume, *, use_icp=True, n_near=30,
+    def __init__(self, iv_cells, iv_grid: Grid, ex_cells, ex_tissue: Volume, *, levels=LEVELS, descent_kw=None, n_near=30,
                  near_um=(30, 150), n_far=30, far_um=(200, 600), reconverge_um=(20.0, 10.0), min_tissue=0.5,
                  min_valid=10, min_valid_far=10, seed=0):
-        self.iv_cells = np.asarray(iv_cells, float); self.iv_grid = iv_grid; self.ex_tissue = ex_tissue
-        self.scorer = MatchScorer(ex_cells); self.use_icp = use_icp; self.n_near = n_near; self.near_um = near_um
+        self.iv_grid = iv_grid; self.ex_tissue = ex_tissue; self.ex_cells = np.asarray(ex_cells, float)[:, :3]
+        self.scores = [DensityScore(iv_cells, iv_grid.extent_um, sigma_um=k, sigma_density_um=d) for k, d in levels]
+        self.descent_kw = descent_kw or {}; self.pivot = iv_grid.extent_um / 2; self.n_near = n_near; self.near_um = near_um
         self.n_far = n_far; self.far_um = far_um; self.reconverge_um = reconverge_um; self.min_tissue = min_tissue
         self.min_valid = min_valid; self.min_valid_far = min_valid_far; self.seed = seed
 
     def _refine(self, A):
-        return refine(A, self.iv_cells, self.scorer, self.iv_grid.centre_um, use_icp=self.use_icp)
+        """Descent at each level in turn; returns (final-level z, affine)."""
+        for sc in self.scores:
+            z, A = descend(A, sc, self.ex_cells, self.pivot, **self.descent_kw)
+        return z, A
 
     def verify(self, hits: list[Hit], prior: Prior) -> list[Verdict]:
         """One Verdict per hit, in input order. prior is unused (uniform Validator interface)."""

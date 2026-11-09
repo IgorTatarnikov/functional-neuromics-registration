@@ -23,7 +23,7 @@ def test_documented_pipeline(gpu, tmp_path):
     planes = nr.detect.exvivo_planes(ex, ex_tissue, pia, prior.ex_pia_side, px_um=4.0)
     hits_ncc = nr.propose.PatchNCC(nr.detect.invivo_bands(iv), planes, d0_um=(20, 70, 10)).propose(prior, top_k=1)
 
-    verdicts = nr.validate.LocalScanVerifier(iv_cells, iv.grid, ex_cells, ex_tissue, n_near=10, n_far=10,
+    verdicts = nr.validate.DescentVerifier(iv_cells, iv.grid, ex_cells, ex_tissue, n_near=10, n_far=10,
                                              min_valid=5, min_valid_far=5).verify(hits_cells + hits_ncc, prior)
     out = nr.qc.report(verdicts, iv, ex, tmp_path / "run", prior=prior,
                        hits_by_proposer={"cellfft": hits_cells, "patchncc": hits_ncc})

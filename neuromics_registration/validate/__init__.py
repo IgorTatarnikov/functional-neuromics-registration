@@ -1,3 +1,3 @@
 """Validators: each refines hits and decides pass / fail / undetermined against refined nulls."""
 from .base import NullResult, Validator, Verdict
-from .localscan import LocalScanVerifier
+from .verifier import DescentVerifier

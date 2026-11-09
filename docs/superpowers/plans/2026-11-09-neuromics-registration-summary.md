@@ -91,4 +91,19 @@ Fix round 2:
 - New `preprocess.py`: `positive` (br_cells' `v - v.min() + 1`) and `invivo_mask` (br_cells.iv_mask), now in the usage example, the pipeline test and the parity detection row. On 697L the package gives 2478/2478 in-vivo cells, max position difference 0.0.
 - `qc` builds `matplotlib.figure.Figure` objects without pyplot, so the caller's backend is not switched. A test fails if `matplotlib.use` comes back.
 
-Still open: the verifier is slow (~400 s per hit). PatchNCC call order has a proposed fix, not applied: round the mask-overlap FFT to integers (`cp.rint`). Measured float32 error is <= 0.03 at every FFT size. Minor items are listed in the ledger.
+Fix round 3:
+- PatchNCC: the mask-overlap counts are rounded (`cp.rint`). `score_pose` no longer depends on the engine's FFT size; a test fails without the fix. 697L gate: 116/120 rotations match 101 to 1e-4 and the rest are within 0.047 (was 0.117). The top hit and margin are exact.
+- Verifier (user ruling): `LocalScanVerifier` (grid scan + ICP + mutual-NN z) is replaced by `DescentVerifier`. It runs coordinate descent on the direct density score, ported from 133 refine2. Changes from 133:
+  - lateral drift and f are added to the swept parameters;
+  - three kernel levels, coarse to fine.
+  - `refine.py` and `score.py` are deleted.
+- 697L results:
+  - about 16 s per hit, against 402 s for scan + ICP;
+  - from fine #0: pass, pose within 2.3 µm of br_fit's verified pose;
+  - from flow #0: pass, within 5.4 µm;
+  - parity 29 rows, 0 failing.
+- Measured limits:
+  - Capture is about 30 µm (10 µm with the fine kernel alone).
+  - From the PatchNCC landmark hit (f 0.333 vs 0.421, no drift) the result passes (z 12.3 vs null max 4.3), but the pose stays 26 µm (median) off. The old scan + ICP also stalled there.
+  - On noise, the hit beats all nulls with chance 1/(valid nulls + 1).
+- Overlay PNGs are still ~7 MB at 200 dpi; not downsampled.

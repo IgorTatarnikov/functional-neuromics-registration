@@ -21,7 +21,7 @@ to ex um (z, y, x) of the ex array as stored.
     planes = nr.detect.exvivo_planes(ex, ex_tissue, pia, prior.ex_pia_side)
     hits_ncc = nr.propose.PatchNCC(nr.detect.invivo_bands(iv), planes).propose(prior, top_k=20)
 
-    verdicts = nr.validate.LocalScanVerifier(iv_cells, iv.grid, ex_cells, ex_tissue).verify(hits_cells + hits_ncc, prior)
+    verdicts = nr.validate.DescentVerifier(iv_cells, iv.grid, ex_cells, ex_tissue).verify(hits_cells + hits_ncc, prior)
     nr.qc.report(verdicts, iv, ex, "derivatives/<dataset>/neuromics_run1", prior=prior,
                  hits_by_proposer={"cellfft": hits_cells, "patchncc": hits_ncc})
 

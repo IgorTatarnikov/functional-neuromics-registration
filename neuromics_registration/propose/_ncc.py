@@ -6,7 +6,10 @@ Deviations from iaa2_search:
   needed; here the table belongs to the caller (PatchNCC), spectra are computed lazily per plane on first use, and
   maps(pairs=...) names the (band, plane) pairs to compute (default: every pair).
 - nmax (Search: ceil(TSIZE * max(SCALES) * IV_UM / PX * sqrt 2) + 2) is the argument max_template_px; maps() raises
-  when a warped patch would exceed it (circular aliasing). The FFT size changes with it, the NCC values do not.
+  when a warped patch would exceed it (circular aliasing). The FFT size changes with it; the NCC values change only
+  by float32 round-off (~1e-5) and the overlap counts are rounded to integers, so validity does not change.
+- Overlap counts are rint'ed (iaa2_search used the raw float32 FFT, so positions on the min_overlap threshold flipped
+  with the FFT size).
 - warp scale is given in target px per template px (iaa2_search: scale * IV_UM / PX)."""
 import numpy as np
 
@@ -84,7 +87,7 @@ class MaskedNCC:
             pairs = [(b, k) for b in range(len(band_imgs)) for k in range(len(self.planes.images))]
         G = lambda a: cp.conj(self._F(a))
         Gm = G(mm)
-        O = self._iF(self.FM * Gm)
+        O = cp.rint(self._iF(self.FM * Gm))  # binary-mask overlap = integer px count; rint drops the float32 FFT error (<= 0.03 px measured) so validity at the min_overlap threshold does not depend on the FFT size
         Oc = cp.maximum(O, 1)
         ok = O > self.min_overlap * float(mm.sum())
         bands = sorted({b for b, _ in pairs})
