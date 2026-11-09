@@ -1,4 +1,17 @@
-"""CPU detection and image-product helpers (scipy / skimage). Nothing here writes files."""
+"""CPU detection and image-product helpers (scipy / skimage). Nothing here writes files.
+
+Deliberate deviations from the reference scripts (pvb_cells, br_cells, br_search, 101_br_ncc):
+- cells: soma_um is a parameter (DoG sigma = soma_um/(2*1.414) um, = 4/1.414 at 8 um); mask may be an array or a Volume;
+  exclude_border is a keyword (default (1, 6, 6) voxels, as the reference).
+- tissue_mask: takes a Volume (the reference took channel 0 of an array); parameters are keywords.
+- pia_surface: also handles ex_pia_side "z_min" (reference: z max only); returns um via mask.voxel_um[0].
+- invivo_bands: no padding to 512 (PatchNCC pads); band range/size are keywords. The in-vivo DoG sigma is
+  dog_um / voxel_um[1] px, which equals 101's fixed 2/15 px when the in-vivo lateral voxel is 1.0 (697L parity run).
+- exvivo_planes: the lateral resample is an integer block mean, factor = max(1, round(px_um / voxel_y)); px_um is a
+  target and the actual plane pixel (factor x voxel_y) is stored in Planes.px_um (697L b4 1.70 um -> 2x -> 3.41 um, as 101).
+  The pia is resampled by linear zoom and the tissue by nearest zoom to the plane grid; the pia can be on any lateral
+  grid; both pia sides supported; band_um / dz_um / edge_um are keywords.
+"""
 from dataclasses import dataclass
 
 import numpy as np
@@ -17,20 +30,24 @@ def _dog2(a, px, dog_um):
     return ndi.gaussian_filter(a, dog_um[0] / px) - ndi.gaussian_filter(a, dog_um[1] / px)
 
 
-def cells(vol: Volume, *, soma_um=8.0, thr_mad=5.0, mask=None):
+def cells(vol: Volume, *, soma_um=8.0, thr_mad=5.0, mask=None, exclude_border=(1, 6, 6)):
     """3D soma detection: per-voxel flat-field, DoG (sigma = soma_um/(2*1.414) um, surround 2.5x), local maxima
-    > thr_mad x MAD of the DoG. soma_um: soma diameter [um]; mask: bool array of vol's shape (default all True).
+    > thr_mad x MAD of the DoG. soma_um: soma diameter [um]; mask: bool array or bool Volume of vol's shape (default all True);
+    exclude_border: (z, y, x) voxels at the volume edge where peaks are ignored.
     Returns (points_um (N,3) = voxel index x voxel size, snr (N,) in MAD units).
-    Ported from scripts/pvb_cells.py flat/dog3/peaks; exclude_border is off (the mask handles borders)."""
+    Ported from scripts/pvb_cells.py flat/dog3/peaks."""
     v = np.asarray(vol.data, np.float32)
     vox = np.asarray(vol.voxel_um, float)
     if mask is None:
         mask = np.ones(v.shape, bool)
+    mask = np.asarray(getattr(mask, "data", mask), bool)
+    if mask.shape != v.shape:
+        raise ValueError(f"mask shape {mask.shape} != volume shape {v.shape}")
     v = v / (ndi.gaussian_filter(v, (5 / vox[0], 40 / vox[1], 40 / vox[2])) + np.percentile(v, 20) + 1e-3)
     s = soma_um / (2 * 1.414) / vox
     d = ndi.gaussian_filter(v, s) - ndi.gaussian_filter(v, 2.5 * s)
     mad = np.median(np.abs(d - np.median(d))) * 1.4826
-    pk = peak_local_max(d, min_distance=max(1, int(round(4 / vox[1]))), threshold_abs=thr_mad * mad, exclude_border=False)
+    pk = peak_local_max(d, min_distance=max(1, int(round(4 / vox[1]))), threshold_abs=thr_mad * mad, exclude_border=exclude_border)
     pk = pk[mask[tuple(pk.T)]]
     return pk * vox, d[tuple(pk.T)] / mad
 
@@ -103,9 +120,11 @@ def exvivo_planes(vol: Volume, tissue: Volume, pia_z_um, ex_pia_side, *, px_um=3
     e = np.asarray(vol.data, np.float32)
     nz, ny, nx = e.shape
     vz, vy, vx = vol.voxel_um
-    sh = (int(ny * vy / px_um), int(nx * vx / px_um))
-    e = ndi.gaussian_filter(e, (0, 0.5 * px_um / vy, 0.5 * px_um / vx))
-    e = np.stack([_resample(p, sh, 1) for p in e])
+    k = max(1, round(px_um / vy))
+    px_um = k * vy
+    ny, nx = ny // k * k, nx // k * k
+    e = np.stack([p[:ny, :nx].reshape(ny // k, k, nx // k, k).mean((1, 3)) for p in e])
+    sh = e.shape[1:]
     pia = _resample(np.asarray(pia_z_um, float), sh, 1)
     tis = _resample(np.asarray(tissue.data, np.uint8).max(0), sh, 0).astype(bool)
     sgn = -1 if ex_pia_side == "z_max" else 1

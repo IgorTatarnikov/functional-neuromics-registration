@@ -40,7 +40,7 @@ def make_pair(*, seed=0, ex_extent_um=(300, 600, 600), iv_shape=(100, 300, 300),
     """Units: um everywhere; rot_deg degrees; tilt = ex dz per ex lateral um; ex_pia_side "z_min"|"z_max".
     In-vivo slice 0 sits depth_top_um below the ex pia face (z=0 for z_min, z=ex_extent_um[0] for z_max).
     True in-vivo cells = a `keep` fraction of the ex cells inside the in-vivo FOV, jittered (those jittered out of
-    the FOV are dropped); spurious cells (spurious_ratio x n_true) are uniform in the FOV."""
+    the FOV are dropped); spurious cells (spurious_ratio x n_true, or x round(0.3 x n_inside) when keep=0) are uniform in the FOV."""
     rng = np.random.default_rng(seed)
     ext = np.asarray(ex_extent_um, float)
     n = rng.poisson(density_per_mm3 * ext.prod() * 1e-9)
@@ -59,7 +59,8 @@ def make_pair(*, seed=0, ex_extent_um=(300, 600, 600), iv_shape=(100, 300, 300),
     sel = inside & (rng.uniform(size=n) < keep)
     true = apply(np.linalg.inv(A), ex_cells[sel]) + rng.normal(size=(sel.sum(), 3)) * np.asarray(jitter_um)
     true = true[np.all((true >= 0) & (true <= iv_ext), axis=1)]
-    spur = rng.uniform(0, 1, (int(round(spurious_ratio * len(true))), 3)) * iv_ext
+    n_spur = round(spurious_ratio * (len(true) if keep > 0 else 0.3 * inside.sum()))  # keep=0: noise pair sized like keep=0.3
+    spur = rng.uniform(0, 1, (int(n_spur), 3)) * iv_ext
     iv_cells = np.vstack([true, spur])
     ex_grid = Grid(tuple(int(round(e / v)) for e, v in zip(ext, ex_voxel_um)), tuple(ex_voxel_um))
     tis = from_array(np.ones(tuple(int(np.ceil(e / 10)) for e in ext), bool), (10.0,) * 3, "ex_tissue")
