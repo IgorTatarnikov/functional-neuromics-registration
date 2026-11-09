@@ -7,11 +7,13 @@ to ex um (z, y, x) of the ex array as stored.
                      lateral_scale=(0.55, 0.97), axial_factor=(0.6, 1.05), mirror=None)
     iv = nr.io.read_tiff("green.tiff", voxel_um=(2.0, 0.75, 0.75))              # (z, y, x) in um
     iv = nr.io.orient_invivo(iv, prior.iv_pia_side)                             # slice 0 nearest the pia
+    iv_valid = nr.preprocess.invivo_mask(iv)                                    # motion-correction padding off
+    iv = nr.preprocess.positive(iv)                                             # int16 -> min 1
     ex = nr.io.read_nd2("20x.nd2", channel=1, bin_xy=4)
     ex_background = nr.io.read_nd2("20x.nd2", channel=0, bin_xy=4)
 
     ex_tissue = nr.detect.tissue_mask(ex_background)                            # bool Volume on ex's grid
-    iv_cells, _ = nr.detect.cells(iv, soma_um=8.0)
+    iv_cells, _ = nr.detect.cells(iv, soma_um=8.0, mask=iv_valid)
     ex_cells, _ = nr.detect.cells(ex, soma_um=8.0, mask=ex_tissue)
 
     hits_cells = nr.propose.CellFFT(iv_cells, iv.grid, ex_cells, ex.grid).propose(prior, top_k=20)
@@ -25,7 +27,7 @@ to ex um (z, y, x) of the ex array as stored.
 
 Pinned by tests/test_pipeline.py on a synthetic pair.
 """
-from . import detect, io, propose, qc, synth, validate
+from . import detect, io, preprocess, propose, qc, synth, validate
 from .io import Grid, Volume
 from .prior import Prior
 from .propose.base import Hit

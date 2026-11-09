@@ -10,10 +10,12 @@ def test_documented_pipeline(gpu, tmp_path):
     prior = nr.Prior(ex_pia_side="z_max", iv_pia_side="last_slice", mirror=False,
                      rotation_deg=(190, 210), lateral_scale=(0.74, 0.86), axial_factor=(0.8, 1.0))
     iv = nr.io.orient_invivo(nr.Volume(s.iv.data[::-1], s.iv.voxel_um), prior.iv_pia_side)
+    iv_valid = nr.preprocess.invivo_mask(iv)
+    iv = nr.preprocess.positive(iv)
     ex = s.ex
 
     ex_tissue = nr.detect.tissue_mask(ex)
-    iv_cells, _ = nr.detect.cells(iv, soma_um=8.0)
+    iv_cells, _ = nr.detect.cells(iv, soma_um=8.0, mask=iv_valid)
     ex_cells, _ = nr.detect.cells(ex, soma_um=8.0, mask=ex_tissue)
 
     hits_cells = nr.propose.CellFFT(iv_cells, iv.grid, ex_cells, ex.grid).propose(prior, top_k=1)

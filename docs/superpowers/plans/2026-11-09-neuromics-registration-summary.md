@@ -87,4 +87,8 @@ Verdict: ready to merge with fixes. Full findings in the SDD ledger. Fixed in ro
 3. The usage example in `__init__` now runs. `tissue_mask` returns a `Volume`. `tests/test_pipeline.py` runs the example on a synthetic stack stored last-slice-at-pia, and it fails if the flip is skipped.
 4. `[tool.pytest.ini_options]` sets testpaths and the npe2/pydantic warning filters. Bare `uv run pytest`: 21 passed, no warnings.
 
-Still open (should fix): `cells()` lacks the int16 offset and the in-vivo mask, the verifier is slow (~400 s per hit), the PatchNCC engine only grows, and `qc` calls `matplotlib.use("Agg")` on import. Minor items are listed in the ledger.
+Fix round 2:
+- New `preprocess.py`: `positive` (br_cells' `v - v.min() + 1`) and `invivo_mask` (br_cells.iv_mask), now in the usage example, the pipeline test and the parity detection row. On 697L the package gives 2478/2478 in-vivo cells, max position difference 0.0.
+- `qc` builds `matplotlib.figure.Figure` objects without pyplot, so the caller's backend is not switched. A test fails if `matplotlib.use` comes back.
+
+Still open: the verifier is slow (~400 s per hit). PatchNCC call order has a proposed fix, not applied: round the mask-overlap FFT to integers (`cp.rint`). Measured float32 error is <= 0.03 at every FFT size. Minor items are listed in the ledger.

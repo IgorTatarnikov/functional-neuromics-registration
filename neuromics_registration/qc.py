@@ -1,11 +1,9 @@
-"""QC figures and the run report. Figures: Agg backend, 200 dpi, um axes, closed after saving.
+"""QC figures and the run report. Figures: matplotlib Figure objects without pyplot (the caller's backend is never switched), 200 dpi, um axes.
 Overlay convention: ex is resampled into the in-vivo frame through the affine (in-vivo um -> ex um)."""
 import json
 from pathlib import Path
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
+from matplotlib.figure import Figure  # no pyplot: never touches the caller's backend or open figures
 import numpy as np
 from scipy import ndimage as ndi
 
@@ -43,7 +41,6 @@ def _norm(a):
 def _save(fig, path) -> Path:
     path = Path(path)
     fig.savefig(path, dpi=DPI, bbox_inches="tight")
-    plt.close(fig)
     return path
 
 
@@ -56,7 +53,7 @@ def detections_figure(vol, pts_um, path, *, z_um=None, slab_um=15.0) -> Path:
     img = _norm(np.asarray(vol.data[k0:k1], np.float32).max(0))
     pts = np.asarray(pts_um, float).reshape(-1, 3)
     pts = pts[(pts[:, 0] >= z0) & (pts[:, 0] < z0 + slab_um)]
-    fig, ax = plt.subplots(figsize=(8, 8))
+    fig = Figure(figsize=(8, 8)); ax = fig.subplots()
     ax.imshow(img, cmap="gray", extent=(0, nx * vx, ny * vy, 0))
     ax.scatter(pts[:, 2], pts[:, 1], s=120, facecolors="none", edgecolors="red", linewidths=1)
     ax.set_xlabel("x (um)", fontsize=FS); ax.set_ylabel("y (um)", fontsize=FS)
@@ -75,7 +72,7 @@ def overlay_figure(iv: Volume, ex: Volume, A, path, *, n_bands=3, title="") -> P
     rows = [(f"z {edges[i] * iv.voxel_um[0]:.0f}-{edges[i + 1] * iv.voxel_um[0]:.0f} um", edges[i], max(edges[i + 1], edges[i] + 1))
             for i in range(n_bands)] + [("all", 0, nz)]
     ext = (0, a.shape[2] * s * iv.voxel_um[2], a.shape[1] * s * iv.voxel_um[1], 0)
-    fig, axs = plt.subplots(len(rows), 3, figsize=(15, 5 * len(rows)), squeeze=False)
+    fig = Figure(figsize=(15, 5 * len(rows))); axs = fig.subplots(len(rows), 3, squeeze=False)
     for r, (lab, k0, k1) in enumerate(rows):
         pa, pb = _norm(a[k0:k1].max(0)), _norm(b[k0:k1].max(0))
         merge = np.stack([pb, pa, pb], -1)
@@ -93,7 +90,7 @@ def overlay_figure(iv: Volume, ex: Volume, A, path, *, n_bands=3, title="") -> P
 def null_strip_figure(verdict, path) -> Path:
     """Refined hit score (line) vs near / far null scores. Filled = valid, hollow = off tissue (tissue_fraction < 0.5),
     x = reconverged (not valid but on tissue)."""
-    fig, ax = plt.subplots(figsize=(7, 6))
+    fig = Figure(figsize=(7, 6)); ax = fig.subplots()
     rng = np.random.default_rng(0)
     seen = set()
     for g, x in (("near", 0), ("far", 1)):
