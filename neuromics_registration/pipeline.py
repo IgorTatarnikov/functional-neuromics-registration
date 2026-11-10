@@ -35,17 +35,26 @@ class Run:
 
 
 def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_k=5, soma_um=8.0, cellfft_kw=None,
-             patchncc_kw=None, planes_kw=None, verifier_kw=None, report_kw=None, cache_dir=None) -> Run:
+             patchncc_kw=None, planes_kw=None, verifier_kw=None, report_kw=None, cache_dir=None,
+             tissue_mask=True) -> Run:
     """In-vivo Volume iv (as acquired: oriented here from prior.iv_pia_side) -> ex Volume ex. ex_background: the
     Volume the ex tissue mask is made from (e.g. DAPI / autofluorescence); None = ex itself. prior: frame facts and
     search ranges (Prior). out_dir: the report (qc.report). proposers: any of "cellfft", "patchncc"; top_k hits each.
     soma_um: detect.cells soma diameter, both sides. *_kw: keywords for CellFFT, PatchNCC, detect.exvivo_planes,
     DescentVerifier (e.g. min_margin=1.5) and qc.report. cache_dir: the ex detections are saved there, keyed on the ex
     shape, voxel, name, soma_um and tissue mask size, and reloaded on a rerun (delete the dir when the data changes in
-    place). Progress goes to logging.getLogger("neuromics_registration") at INFO."""
+    place). tissue_mask=False: no ex tissue mask, the entire ex stack is used (ex_background unused): ex cells everywhere,
+    only verifier nulls leaving the array are excluded. CellFFT + verifier only: PatchNCC reads its planes below the
+    pia, which comes from the mask (without it, the stack face), so it needs planes_kw=dict(pia_z_um=...) then. On
+    697L and the 695 swap pair this left every CellFFT pose and verdict unchanged (derivatives/neuromics_solved/
+    SUMMARY.md, "no ex tissue mask"); untested on small ex volumes, where off-tissue far nulls would be easy competitors.
+    Progress goes to logging.getLogger("neuromics_registration") at INFO."""
     bad = set(proposers) - set(PROPOSERS)
     if bad or not proposers:
         raise ValueError(f"proposers must be a non-empty subset of {PROPOSERS}, got {proposers}")
+    if not tissue_mask and "patchncc" in proposers and "pia_z_um" not in (planes_kw or {}):
+        raise ValueError("tissue_mask=False: PatchNCC needs the ex pia surface, which comes from the tissue mask; "
+                         "use proposers=('cellfft',) or give planes_kw=dict(pia_z_um=...)")
     t = {}
 
     @contextmanager
@@ -60,7 +69,11 @@ def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_
         iv = io.orient_invivo(iv, prior)
         iv_valid = preprocess.invivo_mask(iv)
         iv = preprocess.positive(iv)
-        ex_tissue = detect.tissue_mask(ex if ex_background is None else ex_background)
+        if tissue_mask:
+            ex_tissue = detect.tissue_mask(ex if ex_background is None else ex_background)
+        else:
+            ex_tissue = io.Volume(np.ones(ex.grid.shape, bool), tuple(ex.voxel_um), ex.name)
+            log.info("no tissue mask: the entire ex stack is used")
         vy, (lo, hi) = iv.voxel_um[1], prior.lateral_scale
         log.info("declared in-vivo voxel %s um; lateral_scale %g-%g (ex um per declared in-vivo um) -> true in-vivo px "
                  "%.3g-%.3g um", tuple(iv.voxel_um), lo, hi, lo * vy, hi * vy)
@@ -68,7 +81,9 @@ def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_
         iv_cells, _ = detect.cells(iv, soma_um=soma_um, mask=iv_valid)
         ex_cells = _ex_cells(ex, ex_tissue, soma_um, cache_dir)
         log.info("%d in-vivo cells, %d ex cells", len(iv_cells), len(ex_cells))
-    pia = detect.pia_surface(ex_tissue, prior.ex_pia_side)
+    pia = (planes_kw or {}).get("pia_z_um")
+    if pia is None:
+        pia = detect.pia_surface(ex_tissue, prior.ex_pia_side)
     hits = {}
     if "cellfft" in proposers:
         with stage("cellfft"):
@@ -78,7 +93,8 @@ def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_
             hits["cellfft"] = CellFFT(iv_cells, iv.grid, ex_cells, ex.grid, **kw).propose(prior, top_k)
     if "patchncc" in proposers:
         with stage("patchncc"):
-            planes = detect.exvivo_planes(ex, ex_tissue, prior, pia_z_um=pia, **(planes_kw or {}))
+            pkw = {k: v for k, v in (planes_kw or {}).items() if k != "pia_z_um"}
+            planes = detect.exvivo_planes(ex, ex_tissue, prior, pia_z_um=pia, **pkw)
             hits["patchncc"] = PatchNCC(detect.invivo_bands(iv), planes, **(patchncc_kw or {})).propose(prior, top_k)
     with stage("verify"):
         v = DescentVerifier(iv_cells, iv.grid, ex_cells, ex_tissue, **(verifier_kw or {}))

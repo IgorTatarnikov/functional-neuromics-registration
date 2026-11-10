@@ -2,6 +2,7 @@
 import logging
 
 import numpy as np
+import pytest
 
 import neuromics_registration as nr
 from neuromics_registration.transform import apply
@@ -27,3 +28,8 @@ def test_register(gpu, tmp_path, caplog):
     assert list((tmp_path / "cache").glob("ex_cells_*.npy"))
     again = nr.register(iv, s.ex, None, prior, tmp_path / "run2", proposers=("cellfft",), **kw)  # cached ex cells
     assert np.array_equal(again.ex_cells, run.ex_cells) and set(again.hits) == {"cellfft"}
+
+    nomask = nr.register(iv, s.ex, None, prior, tmp_path / "run3", proposers=("cellfft",), tissue_mask=False, **kw)
+    assert nomask.verdicts[0].status == "pass"  # CellFFT + verifier on the entire ex stack
+    with pytest.raises(ValueError, match="pia"):
+        nr.register(iv, s.ex, None, prior, tmp_path / "run4", tissue_mask=False, **kw)  # PatchNCC needs the mask
