@@ -74,3 +74,47 @@ def test_review_entry_point(tmp_path, viewer_ok):
         nr.review(run, Volume(np.zeros((60, 300, 299), np.uint16), EX_GRID.voxel_um), show=False)
     with pytest.raises(ValueError, match="verdict="):
         nr.review(_run(tmp_path, status="fail"), [_ex(run)], show=False, csv_path=tmp_path / "x.csv")
+
+
+def test_keys_reach_the_reviewer(tmp_path, viewer_ok):
+    """y/x/p/a must work whichever layer is active (napari's Image layer binds Y/X, Points binds P/A)."""
+    run = _run(tmp_path)
+    t = cu.ReviewTable(run, 0, tmp_path / "review.csv")
+    R = cu.Reviewer(run, t, [_ex(run)], slab_um=4.0, show=False)
+    try:
+        assert R.w_slab.value() == 4.0 and len(R.offs) == 5  # the dock shows the slab in use
+        press = R.viewer.window._qt_viewer._key_map_handler.press_key
+        R.goto(0)
+        press("y")
+        assert t.rows[0]["status"] == "accepted" and R.cur != 0  # accepted, moved to the next unreviewed
+        R.viewer.layers.selection.active = R.L_ivp  # a Points layer
+        R.goto(1)
+        press("x")
+        assert t.rows[1]["status"] == "rejected"
+        press("p")
+        assert R.mode == "partner"
+        R.viewer.layers.selection.active = R.L_exp
+        press("a")
+        assert R.mode == "add"
+    finally:
+        R.viewer.close()
+
+
+def test_gui_accept_asks_before_sharing(tmp_path, viewer_ok):
+    run = _run(tmp_path)
+    t = cu.ReviewTable(run, 0, tmp_path / "review.csv")
+    R = cu.Reviewer(run, t, [_ex(run)], show=False)
+    try:
+        j = t.plane_rows("p10")[-1]
+        t.set_partner(j, run.ex_cells[3], ex_index=3, source="snapped")
+        asked = []
+        R.confirm = lambda owner: asked.append(owner) or False
+        R.goto(3)
+        R.accept()
+        assert asked == [j] and t.rows[3]["status"] == "candidate"
+        R.confirm = lambda owner: True
+        R.goto(3)
+        R.accept()
+        assert t.rows[3]["status"] == "accepted" and t.rows[3]["shared_partner"] is True
+    finally:
+        R.viewer.close()

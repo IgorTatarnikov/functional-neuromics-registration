@@ -88,9 +88,13 @@ def check_ex(run, ex):
     """ex (a Volume or a list of Volumes, e.g. GFP and RFP) as a list; ValueError if any grid differs from run.ex_grid
     (another pyramid level or binning would silently give wrong coordinates)."""
     vols = list(ex) if isinstance(ex, (list, tuple)) else [ex]
+    if run.ex_grid is None:
+        raise ValueError("run has no ex_grid (made before save_run existed?): cannot check the ex volume's frame")
     for v in vols:
-        g = (tuple(v.data.shape[-3:]), tuple(float(x) for x in v.voxel_um))
-        if run.ex_grid is not None and g != (tuple(run.ex_grid.shape), tuple(run.ex_grid.voxel_um)):
+        if len(v.data.shape) != 3:
+            raise ValueError(f"ex volume must be 3D (z, y, x), got shape {tuple(v.data.shape)}: pass one Volume per channel")
+        g = (tuple(v.data.shape), tuple(float(x) for x in v.voxel_um))
+        if g != (tuple(run.ex_grid.shape), tuple(run.ex_grid.voxel_um)):
             raise ValueError(f"ex grid {g} differs from the run's ex grid {run.ex_grid}: pass the ex volume the run was made on")
     return vols
 
@@ -115,7 +119,8 @@ def _atomic_write(path, write):
 class ReviewTable:
     """Review rows for run's time-course planes under verdict index verdict, saved to csv_path after every change.
     rows: dicts with FIELDS keys, ordered by plane then cell_id. Reopening an existing csv restores its decisions
-    (ValueError if its sidecar names another verdict or affine)."""
+    (ValueError if its sidecar names another verdict, affine, matching parameters or plane cell counts).
+    shared_partner is derived on every save: True for each accepted row whose ex cell another accepted row holds."""
 
     def __init__(self, run, verdict, csv_path, *, radius_um=5.0, z_weight=0.5):
         self.run, self.verdict, self.path = run, int(verdict), Path(csv_path)
@@ -159,7 +164,8 @@ class ReviewTable:
         g = self.run.ex_grid
         return dict(run_dir=str(Path(self.run.summary_path).parent), verdict=self.verdict, affine=self.A.tolist(),
                     ex_grid=dict(shape=list(g.shape), voxel_um=list(g.voxel_um)), radius_um=self.radius_um,
-                    z_weight=self.z_weight, soma_um=self.run.soma_um)
+                    z_weight=self.z_weight, soma_um=self.run.soma_um,
+                    n_cells={p.name: len(p.cells_yx_um) for p in self.run.timecourse})
 
     def _merge(self):
         side = self.path.with_name(self.path.name + ".json")
@@ -169,6 +175,11 @@ class ReviewTable:
         if s["verdict"] != self.verdict or not np.allclose(s["affine"], self.A):
             raise ValueError(f"{self.path} was reviewed at a different pose (verdict {s['verdict']}); "
                              "use another csv_path or the same verdict")
+        now = self._sidecar()
+        for k in ("radius_um", "z_weight", "soma_um", "n_cells"):
+            if s.get(k) != now[k]:
+                raise ValueError(f"{self.path} was made with {k}={s.get(k)!r}, now {now[k]!r} (another run's cells or "
+                                 "matching parameters): use another csv_path or the same settings")
         with open(self.path, newline="") as f:
             saved = [{k: _parse(k, v) for k, v in r.items()} for r in csv.DictReader(f)]
         by = {(r["plane"], r["cell_id"]): i for i, r in enumerate(self.rows)}
@@ -182,12 +193,17 @@ class ReviewTable:
         self.rows.sort(key=lambda r: (order.get(r["plane"], len(order)), r["cell_id"]))
 
     def save(self):
+        held = [r["ex_cell_index"] for r in self.rows if r["status"] == "accepted" and r["ex_cell_index"] != ""]
+        for r in self.rows:
+            r["shared_partner"] = r["status"] == "accepted" and r["ex_cell_index"] != "" and held.count(r["ex_cell_index"]) > 1
+
         def rows(f):
             w = csv.DictWriter(f, FIELDS)
             w.writeheader()
             w.writerows(self.rows)
-        _atomic_write(self.path, rows)
+        # sidecar first: a crash in between leaves a sidecar without a CSV (a fresh start), never the reverse
         _atomic_write(self.path.with_name(self.path.name + ".json"), lambda f: json.dump(self._sidecar(), f, indent=1))
+        _atomic_write(self.path, rows)
 
     def _done(self, i, status):
         self.rows[i]["status"] = status
@@ -198,11 +214,23 @@ class ReviewTable:
         """Row indices of plane, in cell_id order."""
         return [i for i, r in enumerate(self.rows) if r["plane"] == plane]
 
-    def accept(self, i):
-        """Confirm row i's partner (ValueError when it has none: set one with set_partner)."""
+    def _owner(self, i, ex_index):
+        if ex_index in ("", None):
+            return None
+        return next((k for k, r in enumerate(self.rows)
+                     if k != i and r["status"] == "accepted" and r["ex_cell_index"] == int(ex_index)), None)
+
+    def accept(self, i, force=False):
+        """Confirm row i's partner (ValueError when it has none: set one with set_partner). If another accepted row
+        already holds that ex cell, nothing changes and that row's index is returned, unless force. Returns None when
+        accepted."""
         if self.rows[i]["ex_z_um"] == "":
             raise ValueError(f"row {i} has no partner to accept; set one with set_partner")
+        owner = self._owner(i, self.rows[i]["ex_cell_index"])
+        if owner is not None and not force:
+            return owner
         self._done(i, "accepted")
+        return None
 
     def reject(self, i):
         """Row i has no usable partner. Its partner columns are kept for the record."""
@@ -210,15 +238,11 @@ class ReviewTable:
 
     def set_partner(self, i, ex_um, *, ex_index, source, force=False):
         """Make ex_um (ex um; ex_index into run.ex_cells, or None for a free point) row i's accepted partner. If another
-        accepted row already has ex_index, nothing changes and that row's index is returned, unless force: then both rows
-        get shared_partner=True. Returns None when the partner was set."""
-        if ex_index is not None:
-            owner = next((k for k, r in enumerate(self.rows)
-                          if k != i and r["status"] == "accepted" and r["ex_cell_index"] == int(ex_index)), None)
-            if owner is not None and not force:
-                return owner
-            if owner is not None:
-                self.rows[owner]["shared_partner"] = self.rows[i]["shared_partner"] = True
+        accepted row already has ex_index, nothing changes and that row's index is returned, unless force (the rows are
+        then flagged shared_partner). Returns None when the partner was set."""
+        owner = self._owner(i, ex_index)
+        if owner is not None and not force:
+            return owner
         self._partner(self.rows[i], ex_um, ex_index, source)
         self._done(i, "accepted")
         return None
@@ -278,9 +302,9 @@ class Reviewer:
         self.tiles = [[self.L_iv, *self.L_pad, self.L_ivp], [*self.L_pl, self.L_exp], [*self.L_mip, self.L_exm]]
         v.canvas.grid.enabled, v.canvas.grid.shape, v.canvas.grid.stride = True, (1, 3), n + 1
         v.layers.selection.active = self.L_iv  # keep points-layer shortcuts out of the way of ours
+        self.set_slab(slab_um, _refresh=False)
         self._dock()
         self._bind()
-        self.set_slab(slab_um, _refresh=False)
         self.set_plane(next(iter(self.planes)))
         first = next((i for i, r in enumerate(self.t.rows) if r["plane"] == self.plane.name), None)
         if first is not None:
@@ -300,7 +324,8 @@ class Reviewer:
         self.w_tab.cellClicked.connect(lambda r, _: self.goto(self.t.plane_rows(self.plane.name)[r]))
         lay.addWidget(self.w_tab)
         self.w_slab = QDoubleSpinBox(); self.w_slab.setRange(0, 50); self.w_slab.setSingleStep(2); self.w_slab.setSuffix(" um")
-        self.w_slab.setValue(10.0); self.w_slab.valueChanged.connect(self.set_slab)
+        self.w_slab.setMaximum(max(50.0, self.slab)); self.w_slab.setValue(self.slab)
+        self.w_slab.valueChanged.connect(self.set_slab)
         row = QHBoxLayout(); row.addWidget(QLabel("slab +-")); row.addWidget(self.w_slab); lay.addLayout(row)
         for keys in (("accept (y)", self.accept), ("reject (x)", self.reject)), \
                 (("set partner (p)", lambda: self.arm("partner")), ("add cell (a)", lambda: self.arm("add"))), \
@@ -316,7 +341,9 @@ class Reviewer:
         v = self.viewer
         for key, fn in (("y", self.accept), ("x", self.reject), ("p", lambda: self.arm("partner")),
                         ("a", lambda: self.arm("add")), ("n", self.next_unreviewed), ("b", self.prev)):
-            v.bind_key(key, lambda _v, fn=fn: fn(), overwrite=True)
+            # the active layer's keymap comes first (Image binds Y/X, Points binds P/A): bind on every layer too
+            for target in (v, *v.layers):
+                target.bind_key(key, lambda _t, fn=fn: fn(), overwrite=True)
 
         def click(viewer, event):
             moved = False
@@ -420,9 +447,13 @@ class Reviewer:
         if self.cur is None:
             return
         try:
-            self.t.accept(self.cur)
+            owner = self.t.accept(self.cur)
         except ValueError as e:
             self.w_info.setText(str(e)); return
+        if owner is not None:
+            if not self.confirm(owner):
+                self.refresh(); return
+            self.t.accept(self.cur, force=True)
         self.next_unreviewed()
 
     def reject(self):

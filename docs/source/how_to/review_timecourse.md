@@ -51,14 +51,16 @@ Clicking a row of the cell table centres every tile on that cell.
 | `a` | add a cell: click in tile 1 |
 | `n` / `b` | next unreviewed / previous |
 
-If the partner you pick is already the accepted partner of another cell, the window asks before assigning it, and
-both rows are flagged `shared_partner`.
+If the partner you pick or accept is already the accepted partner of another cell, the window asks first. If you go
+ahead, every row holding that ex cell is flagged `shared_partner` (the flag is recomputed on every save, so it clears
+when one of them is reassigned or rejected).
 
 ## The CSV
 
 `timecourse_review.csv` next to the run's `SUMMARY.md` (or `csv_path=`), rewritten atomically after every decision, with
 a sidecar `timecourse_review.csv.json` naming the run, verdict, affine and ex grid. Reopening resumes it. A CSV made at
-another pose raises instead of mixing poses. One row per cell, reviewed or not:
+another pose, with other matching parameters (`radius_um`, `z_weight`, `soma_um`) or for other detections raises
+instead of mixing them. One row per cell, reviewed or not:
 
 | column | meaning |
 |---|---|

@@ -153,3 +153,65 @@ def test_guards(tmp_path):
     ReviewTable(run, 0, tmp_path / "review.csv").accept(0)
     with pytest.raises(ValueError, match="different pose"):
         ReviewTable(_run(tmp_path, A=_affine((60.0, 155.0, 150.0))), 0, tmp_path / "review.csv")
+
+
+def test_accept_checks_shared_partner(tmp_path):
+    """Accepting a candidate whose ex cell another row already holds asks first (returns the owner), like set_partner."""
+    run = _run(tmp_path)
+    t = ReviewTable(run, 0, tmp_path / "review.csv")
+    j = t.plane_rows("p10")[-1]  # unmatched
+    assert t.set_partner(j, run.ex_cells[3], ex_index=3, source="snapped") is None  # row 3 only a candidate
+    assert t.accept(3) == j and t.rows[3]["status"] == "candidate"
+    assert t.accept(3, force=True) is None
+    assert t.rows[3]["status"] == "accepted" and t.rows[3]["shared_partner"] is True and t.rows[j]["shared_partner"] is True
+
+
+def test_shared_flag_follows_the_rows(tmp_path):
+    """shared_partner is True exactly while two accepted rows hold the same ex cell."""
+    run = _run(tmp_path)
+    t = ReviewTable(run, 0, tmp_path / "review.csv")
+    a, b, c = t.plane_rows("p10")[-3:]
+    t.accept(3)
+    t.set_partner(a, run.ex_cells[3], ex_index=3, source="snapped", force=True)
+    t.set_partner(b, run.ex_cells[3], ex_index=3, source="snapped", force=True)
+    assert all(t.rows[i]["shared_partner"] for i in (3, a, b))  # every holder flagged, not only the first owner
+    t.set_partner(b, [70.0, 150.0, 150.0], ex_index=None, source="manual")
+    t.reject(a)
+    assert not any(t.rows[i]["shared_partner"] for i in (3, a, b, c))
+    assert not any(r["shared_partner"] for r in ReviewTable(run, 0, tmp_path / "review.csv").rows)
+
+
+def test_resume_checks_review_parameters(tmp_path):
+    run = _run(tmp_path)
+    ReviewTable(run, 0, tmp_path / "review.csv").accept(0)
+    with pytest.raises(ValueError, match="radius_um"):
+        ReviewTable(run, 0, tmp_path / "review.csv", radius_um=3.0)
+    with pytest.raises(ValueError, match="cells"):
+        ReviewTable(_run(tmp_path, n=38), 0, tmp_path / "review.csv")  # same pose, other detections
+
+
+def test_sidecar_written_before_csv(tmp_path, monkeypatch):
+    """A crash after the first write still leaves a resumable pair (sidecar first, then the CSV)."""
+    import neuromics_registration.curation as cu
+    run, path = _run(tmp_path), tmp_path / "review.csv"
+    real, calls = cu._atomic_write, []
+
+    def flaky(p, write):
+        calls.append(p)
+        if len(calls) == 2:
+            raise OSError("crash")
+        real(p, write)
+    monkeypatch.setattr(cu, "_atomic_write", flaky)
+    with pytest.raises(OSError):
+        ReviewTable(run, 0, path)
+    monkeypatch.setattr(cu, "_atomic_write", real)
+    assert ReviewTable(run, 0, path).rows[0]["status"] == "candidate"
+
+
+def test_check_ex_rejects_4d_and_missing_grid(tmp_path):
+    run = _run(tmp_path)
+    with pytest.raises(ValueError, match="3D"):
+        check_ex(run, Volume(np.zeros((2, *EX_GRID.shape), np.uint16), EX_GRID.voxel_um))  # (C, Z, Y, X)
+    run.ex_grid = None
+    with pytest.raises(ValueError, match="ex_grid"):
+        check_ex(run, Volume(np.zeros(EX_GRID.shape, np.uint16), EX_GRID.voxel_um))
