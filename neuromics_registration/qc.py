@@ -110,15 +110,17 @@ def null_strip_figure(verdict, path, *, dpi=DPI) -> Path:
     return _save(fig, path, dpi)
 
 
-def _mutual_nn(P, E, radius_um, w):
-    """bool (len(P),): P[i] and its nearest E are each other's nearest neighbour within radius_um, distances on (z, y, x) * w."""
+def _mutual_nn(P, E, radius_um, w, index=False):
+    """bool (len(P),): P[i] and its nearest E are each other's nearest neighbour within radius_um, distances on (z, y, x) * w.
+    index=True: (ok, j), j[i] the matched E index (meaningful where ok)."""
     if len(P) == 0 or len(E) == 0:
-        return np.zeros(len(P), bool)
+        ok = np.zeros(len(P), bool)
+        return (ok, np.full(len(P), -1)) if index else ok
     d, j = cKDTree(E * w).query(P * w, distance_upper_bound=radius_um)
     ok = np.isfinite(d)
     i = np.flatnonzero(ok)
     ok[i[cKDTree(P * w).query(E[j[i]] * w)[1] != i]] = False
-    return ok
+    return (ok, j) if index else ok
 
 
 def plane_cells(img, voxel_yx_um, *, soma_um=8.0) -> np.ndarray:
