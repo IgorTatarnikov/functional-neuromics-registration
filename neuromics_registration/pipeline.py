@@ -48,7 +48,7 @@ def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_
     pia, which comes from the mask (without it, the stack face), so it needs planes_kw=dict(pia_z_um=...) then. On
     697L and the 695 swap pair this left every CellFFT pose and verdict unchanged (derivatives/neuromics_solved/
     SUMMARY.md, "no ex tissue mask"); untested on small ex volumes, where off-tissue far nulls would be easy competitors.
-    timecourse: (name, 2D image, slice index in iv as acquired) for the planes recorded as time courses; the report
+    timecourse: (name, 2D mean image of the time course, slice index in iv as acquired) for the planes recorded as time courses; the report
     then gives % of each plane's cells matched at the pose (qc.timecourse_match), the QC that matters downstream.
     Progress goes to logging.getLogger("neuromics_registration") at INFO."""
     bad = set(proposers) - set(PROPOSERS)

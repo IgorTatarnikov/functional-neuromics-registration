@@ -129,8 +129,8 @@ def plane_cells(img, voxel_yx_um, *, soma_um=8.0) -> np.ndarray:
 
 def timecourse_match(planes, A, ex_cells, *, voxel_yx_um, soma_um=8.0, radius_um=5.0, z_weight=0.5) -> list[dict]:
     """% of the cells recorded in each time-course plane that land on an ex cell at affine A (in-vivo um -> ex um).
-    planes: (name, 2D image, z_um) with z_um the plane's depth in A's in-vivo frame (depth below slice 0 of the
-    oriented stack). Cells: plane_cells on the image itself, placed at z_um. Matched = mutual nearest neighbour with an
+    planes: (name, 2D mean image of the time course, z_um) with z_um the plane's depth in A's in-vivo frame (depth below slice 0 of the
+    oriented stack). Cells: plane_cells on the mean image (single frames are too noisy), placed at z_um. Matched = mutual nearest neighbour with an
     ex cell (N,3 um) within radius_um, distances in ex um with z scaled by z_weight (the in-vivo axial resolution is
     poor; Module 2 scripts/30). chance = the same matching with the plane's cells rotated 90 deg about the FOV centre.
     Returns one row per plane plus "all" (pooled): plane, z_um, n_cells, n_matched, matched, chance (fractions, nan
