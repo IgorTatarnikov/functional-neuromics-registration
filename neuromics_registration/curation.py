@@ -1,4 +1,4 @@
-"""Review of the time-course plane matches (headless core; the napari window is nr.review).
+"""Review of the time-course plane matches: nr.review opens a napari window (Reviewer) over a ReviewTable.
 
 Every cell detected on a time-course plane (Run.timecourse, frozen ids) gets one row: ``candidate`` (automatic
 mutual-nearest-neighbour partner, as qc.timecourse_match), ``unmatched``, then ``accepted`` or ``rejected`` once
@@ -236,3 +236,281 @@ class ReviewTable:
         self.rows.insert(at, r)
         self.save()
         return at
+
+
+STATUS_COL = dict(candidate="white", unmatched="red", accepted="lime", rejected="gray")
+EX_COLS = ("green", "magenta", "cyan", "yellow")
+
+
+def _limits(a):
+    """1-99.8 percentile contrast limits of the in-volume (non-zero) pixels."""
+    v = a[a > 0]
+    lo, hi = np.percentile(v, [1, 99.8]) if v.size else (0.0, 1.0)
+    return float(lo), float(max(hi, lo + 1e-6))
+
+
+class Reviewer:
+    """The napari review window over a ReviewTable. ex: Volumes on run.ex_grid (one layer each)."""
+
+    def __init__(self, run, table, ex, *, slab_um=10.0, snap_um=4.0, show=True):
+        import napari
+        self.run, self.t, self.ex, self.snap_um, self.show = run, table, list(ex), snap_um, show
+        self.A, self.vox = table.A, table.iv_vox
+        self.E = np.asarray(run.ex_cells, float).reshape(-1, 3)
+        self.planes = table.planes
+        self.cur, self.mode, self.plane = None, None, None
+        self.confirm = self._ask
+        v = self.viewer = napari.Viewer(show=show, title="time-course review")
+        sc, shape, n = tuple(self.vox), next(iter(self.planes.values())).image.shape, len(self.ex)
+        z = np.zeros(shape, np.float32)
+        self.L_iv = v.add_image(z, name="in-vivo mean", scale=sc, colormap="gray")
+        self.L_pad = [v.add_image(z[:2, :2], name=f"pad {k}", scale=sc, visible=False) for k in range(n - 1)]
+        self.L_ivp = v.add_points(np.zeros((0, 2)), name="in-vivo cells", size=10, face_color="transparent",
+                                  border_color="white", border_width=0.15)
+        self.L_pl = [v.add_image(z, name=f"ex {k} plane", scale=sc, colormap=EX_COLS[k % 4], blending="additive")
+                     for k in range(n)]
+        self.L_exp = v.add_points(np.zeros((0, 2)), name="ex cells (plane)", size=8, face_color="transparent",
+                                  border_color="yellow", border_width=0.12)
+        self.L_mip = [v.add_image(z, name=f"ex {k} MIP", scale=sc, colormap=EX_COLS[k % 4], blending="additive")
+                      for k in range(n)]
+        self.L_exm = v.add_points(np.zeros((0, 2)), name="ex cells (MIP)", size=8, face_color="transparent",
+                                  border_color="yellow", border_width=0.12)
+        self.tiles = [[self.L_iv, *self.L_pad, self.L_ivp], [*self.L_pl, self.L_exp], [*self.L_mip, self.L_exm]]
+        v.canvas.grid.enabled, v.canvas.grid.shape, v.canvas.grid.stride = True, (1, 3), n + 1
+        v.layers.selection.active = self.L_iv  # keep points-layer shortcuts out of the way of ours
+        self._dock()
+        self._bind()
+        self.set_slab(slab_um, _refresh=False)
+        self.set_plane(next(iter(self.planes)))
+        first = next((i for i, r in enumerate(self.t.rows) if r["plane"] == self.plane.name), None)
+        if first is not None:
+            self.goto(first)
+
+    # ------------------------------------------------------------ dock and keys
+    def _dock(self):
+        from qtpy.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton,
+                                    QTableWidget, QVBoxLayout, QWidget)
+        w = QWidget(); lay = QVBoxLayout(w)
+        self.w_plane = QComboBox(); self.w_plane.addItems(list(self.planes))
+        self.w_plane.currentTextChanged.connect(lambda name: self.set_plane(name) if name != self.plane.name else None)
+        lay.addWidget(QLabel("plane")); lay.addWidget(self.w_plane)
+        self.w_tab = QTableWidget(0, 4); self.w_tab.setHorizontalHeaderLabels(["cell", "status", "dist um", "source"])
+        self.w_tab.setSelectionBehavior(QAbstractItemView.SelectRows); self.w_tab.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.w_tab.verticalHeader().setVisible(False)
+        self.w_tab.cellClicked.connect(lambda r, _: self.goto(self.t.plane_rows(self.plane.name)[r]))
+        lay.addWidget(self.w_tab)
+        self.w_slab = QDoubleSpinBox(); self.w_slab.setRange(0, 50); self.w_slab.setSingleStep(2); self.w_slab.setSuffix(" um")
+        self.w_slab.setValue(10.0); self.w_slab.valueChanged.connect(self.set_slab)
+        row = QHBoxLayout(); row.addWidget(QLabel("slab +-")); row.addWidget(self.w_slab); lay.addLayout(row)
+        for keys in (("accept (y)", self.accept), ("reject (x)", self.reject)), \
+                (("set partner (p)", lambda: self.arm("partner")), ("add cell (a)", lambda: self.arm("add"))), \
+                (("previous (b)", self.prev), ("next unreviewed (n)", self.next_unreviewed)):
+            row = QHBoxLayout()
+            for label, fn in keys:
+                b = QPushButton(label); b.clicked.connect(lambda _=False, fn=fn: fn()); row.addWidget(b)
+            lay.addLayout(row)
+        self.w_info = QLabel(""); self.w_info.setWordWrap(True); lay.addWidget(self.w_info)
+        self.viewer.window.add_dock_widget(w, area="right", name="review")
+
+    def _bind(self):
+        v = self.viewer
+        for key, fn in (("y", self.accept), ("x", self.reject), ("p", lambda: self.arm("partner")),
+                        ("a", lambda: self.arm("add")), ("n", self.next_unreviewed), ("b", self.prev)):
+            v.bind_key(key, lambda _v, fn=fn: fn(), overwrite=True)
+
+        def click(viewer, event):
+            moved = False
+            yield
+            while event.type == "mouse_move":
+                moved = True
+                yield
+            if not moved and self.mode and event.viewbox is not None:
+                self.on_click(int(event.viewbox[1]), np.asarray(event.position)[-2:])
+        v.mouse_drag_callbacks.append(click)
+
+    def _ask(self, owner):
+        if not self.show:
+            return False
+        from qtpy.QtWidgets import QMessageBox
+        r = self.t.rows[owner]
+        return QMessageBox.question(None, "partner already used",
+                                    f"That ex cell is already the accepted partner of {r['plane']} cell {r['cell_id']}. "
+                                    "Assign it anyway (both rows flagged shared_partner)?") == QMessageBox.Yes
+
+    # ------------------------------------------------------------ state
+    def set_slab(self, slab_um, _refresh=True):
+        self.slab = float(slab_um)
+        step = float(self.ex[0].voxel_um[0])
+        side = np.arange(step, self.slab + 1e-9, step)
+        self.offs = np.r_[-side[::-1], 0.0, side]
+        if _refresh:
+            self.set_plane(self.plane.name)
+
+    def set_plane(self, name):
+        p = self.plane = self.planes[name]
+        stacks = [sample_plane(e, self.A, p.z_um, p.image.shape, self.vox, self.offs) for e in self.ex]
+        i0 = int(np.flatnonzero(self.offs == 0)[0])
+        for L, s in zip(self.L_pl, stacks):
+            L.data = s[i0]; L.contrast_limits = _limits(L.data)
+        for L, s in zip(self.L_mip, stacks):
+            L.data = s.max(0); L.contrast_limits = _limits(L.data)
+        self.depth_stack = sum(s / max(float(np.percentile(s, 99.5)), 1e-6) for s in stacks)  # for manual-partner depth
+        self.L_iv.data = np.asarray(p.image, np.float32); self.L_iv.reset_contrast_limits()
+        if self.w_plane.currentText() != name:
+            self.w_plane.setCurrentText(name)
+        if self.cur is not None and self.t.rows[self.cur]["plane"] != name:
+            self.cur = None
+        self.refresh()
+
+    def refresh(self):
+        rows = [self.t.rows[i] for i in self.t.plane_rows(self.plane.name)]
+        yx = np.array([[r["iv_y_um"], r["iv_x_um"]] for r in rows]).reshape(-1, 2)
+        self.L_ivp.data = yx
+        if len(rows):
+            self.L_ivp.border_color = [STATUS_COL[r["status"]] for r in rows]
+            self.L_ivp.size = [16 if self.t.rows.index(r) == self.cur else 10 for r in rows]
+        idx, P = ex_near_plane(self.A, self.plane.z_um, self.E, self.slab)
+        inside = np.all((P[:, 1:] >= 0) & (P[:, 1:] <= np.array(self.plane.image.shape) * self.vox), axis=1)
+        idx, P = idx[inside], P[inside]  # only the plane's footprint
+        used = {r["ex_cell_index"] for r in self.t.rows if r["status"] == "accepted" and r["ex_cell_index"] != ""}
+        mine = self.t.rows[self.cur] if self.cur is not None else None
+        pts, cols = list(P[:, 1:]), ["lime" if k in used else "yellow" for k in idx]
+        if mine is not None and mine["ex_z_um"] != "":
+            s = apply(np.linalg.inv(self.A), [[mine["ex_z_um"], mine["ex_y_um"], mine["ex_x_um"]]])[0]
+            pts.append(s[1:]); cols.append("cyan")
+        for L in (self.L_exp, self.L_exm):
+            L.data = np.array(pts).reshape(-1, 2)
+            if pts:
+                L.border_color = cols
+        self._fill_table(rows)
+
+    def _fill_table(self, rows):
+        from qtpy.QtGui import QColor
+        from qtpy.QtWidgets import QTableWidgetItem
+        tab = self.w_tab
+        tab.setRowCount(len(rows))
+        col = dict(candidate="black", unmatched="red", accepted="darkgreen", rejected="gray")
+        for k, r in enumerate(rows):
+            d = "" if r["dist_um"] == "" else f"{r['dist_um']:.1f}"
+            for c, val in enumerate((str(r["cell_id"]), r["status"], d, r["source"])):
+                it = QTableWidgetItem(val); it.setForeground(QColor(col[r["status"]])); tab.setItem(k, c, it)
+        tab.resizeColumnsToContents()
+        if self.cur is not None and self.t.rows[self.cur]["plane"] == self.plane.name:
+            tab.selectRow(self.t.plane_rows(self.plane.name).index(self.cur))
+        n = {s: sum(r["status"] == s for r in rows) for s in STATUS_COL}
+        cur = "" if self.cur is None else f"current: cell {self.t.rows[self.cur]['cell_id']} ({self.t.rows[self.cur]['status']}). "
+        mode = f"armed: {self.mode} - click in tile {'0' if self.mode == 'add' else '1 or 2'}. " if self.mode else ""
+        self.w_info.setText(mode + cur + ", ".join(f"{k} {v}" for k, v in n.items()))
+
+    # ------------------------------------------------------------ actions
+    def goto(self, i):
+        r = self.t.rows[i]
+        if r["plane"] != self.plane.name:
+            self.cur = i
+            self.set_plane(r["plane"])
+        self.cur = i
+        self.viewer.scene.camera.center = (r["iv_y_um"], r["iv_x_um"])
+        self.refresh()
+
+    def arm(self, mode):
+        self.mode = mode
+        self.refresh()
+
+    def accept(self):
+        if self.cur is None:
+            return
+        try:
+            self.t.accept(self.cur)
+        except ValueError as e:
+            self.w_info.setText(str(e)); return
+        self.next_unreviewed()
+
+    def reject(self):
+        if self.cur is not None:
+            self.t.reject(self.cur)
+            self.next_unreviewed()
+
+    def next_unreviewed(self):
+        n = len(self.t.rows)
+        start = -1 if self.cur is None else self.cur
+        j = next((k % n for k in range(start + 1, start + 1 + n) if self.t.rows[k % n]["status"] in ("candidate", "unmatched")), None)
+        if j is not None:
+            self.goto(j)
+        else:
+            self.refresh()
+
+    def prev(self):
+        if self.cur:
+            self.goto(self.cur - 1)
+
+    def on_click(self, tile, yx_um):
+        """A click at plane-frame yx_um (um) in tile 0/1/2 while a mode is armed."""
+        mode, self.mode = self.mode, None
+        p, yx_um = self.plane, np.asarray(yx_um, float)
+        if mode == "add" and tile == 0:
+            self.cur = self.t.add_cell(p.name, *(yx_um / self.vox))
+        elif mode == "partner" and tile in (1, 2) and self.cur is not None:
+            k = snap(yx_um, self.A, p.z_um, self.E, self.slab, self.snap_um)
+            if k is not None:
+                ex_um, src = self.E[k], "snapped"
+            else:
+                py, px = np.clip(np.rint(yx_um / self.vox).astype(int), 0, np.array(p.image.shape) - 1)
+                off = self.offs[int(np.argmax(self.depth_stack[:, py, px]))]
+                ex_um, src = apply(self.A, [[p.z_um + off / depth_scale(self.A), *yx_um]])[0], "manual"
+            owner = self.t.set_partner(self.cur, ex_um, ex_index=k, source=src)
+            if owner is not None and self.confirm(owner):
+                self.t.set_partner(self.cur, ex_um, ex_index=k, source=src, force=True)
+        self.refresh()
+
+
+def figure(table, plane, tiles, voxel_yx_um, path, *, max_px=512):
+    """PNG, 1x3 panels: mean image | ex on plane | ex MIP. tiles = [mean (ny, nx), plane (C, ny, nx), MIP (C, ny, nx)];
+    ex panels are an RGB composite (ch0 green, ch1 magenta), each channel 1-99.5 percentile-normalised; cells as rings
+    coloured by status; lateral stride so each panel is <= max_px."""
+    from matplotlib.figure import Figure
+    def norm(a):
+        lo, hi = np.percentile(a, [1, 99.5])
+        return np.clip((a - lo) / max(hi - lo, 1e-6), 0, 1)
+    def rgb(c):
+        out = np.zeros((*c.shape[1:], 3))
+        for k, ch in enumerate(c):
+            out += norm(ch)[..., None] * ([0, 1, 0] if k == 0 else [1, 0, 1])
+        return np.clip(out, 0, 1)
+    mean, pl, mip = tiles
+    s = max(1, int(np.ceil(max(mean.shape) / max_px)))
+    vy, vx = voxel_yx_um
+    ext = (0, mean.shape[1] * vx, mean.shape[0] * vy, 0)
+    rows = [table.rows[i] for i in table.plane_rows(plane)]
+    fig = Figure(figsize=(18, 6.4)); axs = fig.subplots(1, 3)
+    for ax, img, title in zip(axs, (norm(mean[::s, ::s].astype(np.float32)), rgb(pl[:, ::s, ::s]), rgb(mip[:, ::s, ::s])),
+                              ("in-vivo mean", "ex on plane", "ex slab MIP")):
+        ax.imshow(img, cmap="gray", extent=ext)
+        for st, c in STATUS_COL.items():
+            yx = np.array([[r["iv_y_um"], r["iv_x_um"]] for r in rows if r["status"] == st]).reshape(-1, 2)
+            ax.scatter(yx[:, 1], yx[:, 0], s=40, facecolors="none", edgecolors=c, linewidths=0.8, label=f"{st} {len(yx)}")
+        ax.set_title(title); ax.set_xlabel("x (um)")
+    axs[0].legend(fontsize=8, loc="lower left")
+    fig.suptitle(f"{plane}: time-course review")
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    return Path(path)
+
+
+def review(run, ex, *, verdict=None, slab_um=10.0, snap_um=4.0, radius_um=5.0, z_weight=0.5, csv_path=None,
+           show=True) -> list:
+    """Review run's time-course plane matches in napari; returns the table rows (dicts with FIELDS keys).
+
+    ex: the ex Volume the run was made on, or a list of Volumes on that grid (one layer each, e.g. GFP and RFP); any
+    array that supports slicing works as data (numpy, h5py dataset, dask), only the plane's box is read. verdict: index
+    into run.verdicts (default: the best, if it passed). csv_path: default ``timecourse_review.csv`` next to the run's
+    SUMMARY.md; an existing file is resumed. show=False: build and save the table only, no window. The grid and
+    verdict are checked before any window opens."""
+    vols = check_ex(run, ex)
+    i = choose_verdict(run, verdict)
+    path = Path(run.summary_path).parent / "timecourse_review.csv" if csv_path is None else Path(csv_path)
+    table = ReviewTable(run, i, path, radius_um=radius_um, z_weight=z_weight)
+    if show:
+        import napari
+        Reviewer(run, table, vols, slab_um=slab_um, snap_um=snap_um)
+        napari.run()
+    return table.rows

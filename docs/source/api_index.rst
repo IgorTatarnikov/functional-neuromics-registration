@@ -10,7 +10,11 @@ Entry point
    :toctree: api_generated
 
    register
+   review
    Run
+   TimecoursePlane
+   save_run
+   load_run
    Prior
    Hit
    Verdict
@@ -29,4 +33,5 @@ Modules
    validate
    transform
    qc
+   curation
    synth

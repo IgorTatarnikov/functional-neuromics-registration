@@ -28,12 +28,13 @@ The stages nr.register chains, for a custom chain (pipeline.py is the reference 
 Comparing with a known pose: nr.transform.pose_distance(A, B, iv.grid) -> (median, max) um; nr.transform.reframe for
 another declared voxel or a cropped stack. Pinned by tests/test_pipeline.py on a synthetic pair.
 """
-from . import detect, io, preprocess, propose, qc, synth, transform, validate
+from . import curation, detect, io, preprocess, propose, qc, synth, transform, validate
 from .io import Grid, Volume
+from .curation import review
 from .pipeline import Run, TimecoursePlane, load_run, register, save_run
 from .prior import Prior
 from .propose.base import Hit
 from .validate.base import Verdict
 
 __all__ = ["io", "detect", "propose", "validate", "qc", "synth", "transform", "register", "Run", "Prior", "Volume", "Grid",
-           "Hit", "Verdict", "save_run", "load_run", "TimecoursePlane"]
+           "Hit", "Verdict", "save_run", "load_run", "TimecoursePlane", "review", "curation"]
