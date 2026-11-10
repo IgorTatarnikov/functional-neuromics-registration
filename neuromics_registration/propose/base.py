@@ -7,7 +7,7 @@ import numpy as np
 from ..prior import Prior
 
 
-@dataclass
+@dataclass(repr=False)
 class Hit:
     """affine: 4x4 in-vivo um -> ex um. score: proposer-internal, never compared across proposers.
     params always has mirror, rot_deg, scale, f, centre_ex_um (ex (y, x) um of the FOV centre), edge (list[str]).
@@ -18,6 +18,18 @@ class Hit:
     proposer: str
     rank: int = 0
     params: dict = field(default_factory=dict)
+
+    def summary(self) -> str:
+        """'cellfft #0 score 12.3 mirror False rot 192.0 scale 1.030 f 0.420 edge f'."""
+        p = self.params
+        s = f"{self.proposer} #{self.rank} score {self.score:.4g}"
+        for k, lab, fmt in (("mirror", "mirror", ""), ("rot_deg", "rot", ".1f"), ("scale", "scale", ".3f"), ("f", "f", ".3f")):
+            if p.get(k) is not None:
+                s += f" {lab} {p[k]:{fmt}}"
+        return s + (f" edge {','.join(p['edge'])}" if p.get("edge") else "")
+
+    def __repr__(self):
+        return f"Hit({self.summary()})"
 
 
 class Proposer(Protocol):

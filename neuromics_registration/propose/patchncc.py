@@ -16,7 +16,7 @@ Deviations from 101_br_ncc / iaa2_search / pvb_fit:
   Patch offsets are taken from the data centre in padded px (101: 255.5, the same for symmetric padding).
 - Patch side = int(patch_frac * G); centres at patch_centres_frac * G unless patch_centres_px (101: PS 192, PCY, PCX).
   A patch starts at round(centre) - side // 2 and its centre is start + (side - 1) / 2 (101: centre - 0.5).
-- d0 grid = np.arange(*d0_um) restricted to prior.depth_window_um; f grid = prior.axial_factors(f_step) (101: D0, FS env).
+- d0 grid = np.arange(*d0_um), or prior.depth_window_um (lo..hi) at d0_um's step when set; f grid = prior.axial_factors(f_step) (101: D0, FS env).
 - The MaskedNCC FFT size follows the largest scale used (101: default SCALES max 1.24); NCC values are unchanged.
 - Landmarks (pvb_fit.landmarks) use the same patches and (d0, f) grid as the score plus the score's drift grid (pvb_fit had
   no drift): band b is read at peak - its drift shift, so per-band landmarks carry the drift. Each (d0, f, drift) map is
@@ -40,6 +40,9 @@ Deviations from 101_br_ncc / iaa2_search / pvb_fit:
 - Hit.params centre_ex_um is the vote-peak FOV centre (101.hit), kept for 101 parity: the per-patch max-filter leaves a
   flat top whose first index argmax returns, so it sits up to -tol_um in y and x; the pose centre is apply(affine, centre).
 """
+import logging
+import time
+
 import numpy as np
 
 from ..detect import Bands, Planes, _zs
@@ -48,6 +51,8 @@ from ..transform import apply, fit_affine, fit_affine_robust, pose_to_affine
 from ..vote import combine, dedupe, zscore_maxfilter
 from ._ncc import MaskedNCC, pose_R, warped_side
 from .base import Hit, edge_flags
+
+log = logging.getLogger(__name__)
 
 
 def ex_z_um(planes: Planes, yx_px, depth_um, depth_sign):
@@ -87,7 +92,8 @@ class PatchNCC:
     patch_frac: patch side / padded template side. patch_centres_frac: patch centres (y and x) as fractions of the template
     side; patch_centres_px: (y centres, x centres) in padded-template px, overrides it. Patches with mask mean < 0.5 are skipped.
     min_overlap: valid translation = template mask overlaps the ex mask by > this fraction of its area.
-    d0_um: (start, stop, step) um, np.arange grid of the plane depth at in-vivo slice 0.
+    d0_um: (start, stop, step) um, np.arange grid of the plane depth at in-vivo slice 0; with Prior.depth_window_um set,
+    the grid is that window at this step instead (a stack starting deep below the pia).
     drift_um_per_um: max lateral drift, ex um per in-vivo um of depth; drift_step: its grid step (None = drift -> 3x3 grid).
     tol_um: +- um max-filter tolerance per patch. rot_step: deg. scale_ratio: geometric lateral-scale step.
     f_step: axial-factor step (ex um per in-vivo um). lm_radius_um: landmark search radius (ex um) around the predicted
@@ -145,12 +151,11 @@ class PatchNCC:
         """(d0 grid, f grid, combos [(d0, f, plane index per band)], (band, plane) pairs), cached per prior."""
         if self._grid_cache is not None and self._grid_cache[0] == prior:
             return self._grid_cache[1]
-        d0s = np.arange(*self.d0_um)
-        if prior.depth_window_um is not None:
+        if prior.depth_window_um is None:
+            d0s = np.arange(*self.d0_um)
+        else:
             lo, hi = prior.depth_window_um
-            d0s = d0s[(d0s >= lo) & (d0s <= hi)]
-            if not len(d0s):
-                raise ValueError(f"no d0 of np.arange{self.d0_um} lies in depth_window_um {prior.depth_window_um}")
+            d0s = np.arange(lo, hi + 1e-9, self.d0_um[2])
         fs = prior.axial_factors(self.f_step)
         tdep = self.planes.depth_um
         combos = [(float(d0), float(f), tuple(int(np.argmin(np.abs(tdep - (d0 + f * d)))) for d in self.bdep))
@@ -277,6 +282,9 @@ class PatchNCC:
         d0s, fs, _, _ = self._grids(prior)
         grids = dict(rot_deg=prior.rotations(self.rot_step), scale=prior.lateral_scales(self.scale_ratio), f=fs, d0_um=d0s)
         self._engine(warped_side(self.side, self._scale_px(grids["scale"].max())))
+        n = len(prior.mirrors()) * len(grids["scale"]) * len(grids["rot_deg"])
+        log.info("patchncc: %d poses (mirror x scale x rot) x %d (d0, f) combos", n, len(d0s) * len(fs))
+        t0 = time.perf_counter()
         cands = []
         for mirror in prior.mirrors():
             for scale in grids["scale"]:
@@ -295,4 +303,5 @@ class PatchNCC:
             p["d0_um"] = _snap(prior.depth_sign * (c[0] - ex_z_um(self.planes, c[1:] / self.planes.px_um, 0.0, prior.depth_sign)), d0s)
             p.update(edge=edge_flags({k: p[k] for k in grids}, grids, prior), landmarks=lms)
             h.rank = rank
+        log.info("patchncc: %d hits in %.0f s%s", len(kept), time.perf_counter() - t0, f"; best {kept[0].summary()}" if kept else "")
         return kept

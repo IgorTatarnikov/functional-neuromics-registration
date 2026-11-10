@@ -7,8 +7,19 @@ import numpy as np
 
 @dataclass(frozen=True)
 class Prior:
-    """iv_pia_side is not applied by any proposer or verifier: they expect the in-vivo stack with slice 0 nearest the
-    pia, so pass it through nr.io.orient_invivo(iv, prior.iv_pia_side) right after loading."""
+    """Frame facts and search ranges.
+
+    iv_pia_side is applied by nr.register (or nr.io.orient_invivo(iv, prior) in a custom chain): proposers and the
+    verifier expect the in-vivo stack with slice 0 nearest the pia.
+
+    Calibration: lateral_scale is ex um per *declared* in-vivo um (the voxel_um the in-vivo Volume was loaded with), so
+    an unknown in-vivo pixel size is searched here: true in-vivo px = declared px x scale. detect.cells' soma_um and the
+    verifier kernels are in declared in-vivo um too, so verifier scores compare only between runs with the same
+    declared voxel (697L: z 28.7 at 0.75 um/px, 36.5 at 1 um/px, same cells).
+
+    depth_window_um: depth of in-vivo slice 0 below the pia (um); sets PatchNCC's d0 grid and limits CellFFT's ex z.
+    Set it when the in-vivo stack starts deep (cropped to a cell band). The defaults search wide (scale 0.5-2, axial
+    0.3-1.8, full circle, both mirrors): hours per run. Narrow them when the setup is known."""
     ex_pia_side: Literal["z_min", "z_max"]
     iv_pia_side: Literal["first_slice", "last_slice"]
     lateral_scale: tuple[float, float] = (0.5, 2.0)      # ex um per in-vivo um, lateral

@@ -1,4 +1,4 @@
-"""QC figures and the run report. Figures: matplotlib Figure objects without pyplot (the caller's backend is never switched), 200 dpi, um axes.
+"""QC figures and the run report. Figures: matplotlib Figure objects without pyplot (the caller's backend is never switched), 200 dpi by default, um axes.
 Overlay convention: ex is resampled into the in-vivo frame through the affine (in-vivo um -> ex um)."""
 import json
 from pathlib import Path
@@ -8,7 +8,7 @@ import numpy as np
 from scipy import ndimage as ndi
 
 from .io import Grid, Volume
-from .transform import apply
+from .transform import apply, pose_distance
 
 DPI, FS = 200, 14
 
@@ -38,9 +38,9 @@ def _norm(a):
     return np.clip((a - lo) / max(hi - lo, 1e-9), 0, 1)
 
 
-def _save(fig, path) -> Path:
+def _save(fig, path, dpi=DPI) -> Path:
     path = Path(path)
-    fig.savefig(path, dpi=DPI, bbox_inches="tight")
+    fig.savefig(path, dpi=dpi, bbox_inches="tight")
     return path
 
 
@@ -62,7 +62,7 @@ def detections_figure(vol, pts_um, path, *, z_um=None, slab_um=15.0) -> Path:
     return _save(fig, path)
 
 
-def overlay_figure(iv: Volume, ex: Volume, A, path, *, n_bands=3, title="") -> Path:
+def overlay_figure(iv: Volume, ex: Volume, A, path, *, n_bands=3, title="", dpi=DPI) -> Path:
     """Rows = n_bands equal depth bands (MIP each) + a full MIP; columns = in-vivo | ex at A | merge (in-vivo green, ex magenta)."""
     s = _step(iv.grid, 512)
     a = np.asarray(iv.data[:, ::s, ::s], np.float32)
@@ -84,10 +84,10 @@ def overlay_figure(iv: Volume, ex: Volume, A, path, *, n_bands=3, title="") -> P
             if c == 0: ax.set_ylabel("y (um)", fontsize=FS)
     if title: fig.suptitle(title, fontsize=FS + 2, y=1.0)
     fig.tight_layout(rect=(0, 0, 1, 0.97))
-    return _save(fig, path)
+    return _save(fig, path, dpi)
 
 
-def null_strip_figure(verdict, path) -> Path:
+def null_strip_figure(verdict, path, *, dpi=DPI) -> Path:
     """Refined hit score (line) vs near / far null scores. Filled = valid, hollow = off tissue (tissue_fraction < 0.5),
     x = reconverged (not valid but on tissue)."""
     fig = Figure(figsize=(7, 6)); ax = fig.subplots()
@@ -105,7 +105,7 @@ def null_strip_figure(verdict, path) -> Path:
     ax.set_ylabel("refined score", fontsize=FS); ax.tick_params(labelsize=FS)
     ax.set_title(f"{verdict.hit.proposer} #{verdict.hit.rank}: {verdict.status}", fontsize=FS)
     ax.legend(fontsize=FS - 2)
-    return _save(fig, path)
+    return _save(fig, path, dpi)
 
 
 def _group_stats(v, g):
@@ -123,17 +123,35 @@ def _hit_dict(h):
     return dict(affine=np.asarray(h.affine).tolist(), score=float(h.score), proposer=h.proposer, rank=h.rank, params=h.params)
 
 
-def report(verdicts, iv, ex, out_dir, *, prior, hits_by_proposer, n_overlays=3) -> Path:
+def sort_verdicts(verdicts):
+    """Passed first, then the rest, each by refined score (best first)."""
+    return sorted(verdicts, key=lambda v: (v.status != "pass", -v.refined_score))
+
+
+def pose_groups(verdicts, grid: Grid, tol_um=30.0):
+    """Group verdicts whose refined poses lie within tol_um (median pose_distance over the in-vivo grid) of a group's
+    best member. Returns groups best first, each best first. Two passing groups = passes at different places: they
+    cannot all be right. One group with several passes = the same place; keep its best (highest score) refinement."""
+    groups = []
+    for v in sorted(verdicts, key=lambda v: -v.refined_score):
+        g = next((g for g in groups if pose_distance(g[0].refined_affine, v.refined_affine, grid)[0] <= tol_um), None)
+        (g.append(v) if g is not None else groups.append([v]))
+    return groups
+
+
+def report(verdicts, iv, ex, out_dir, *, prior, hits_by_proposer, n_overlays=3, dpi=DPI, same_place_um=30.0) -> Path:
     """Write SUMMARY.md, run.json and numbered PNGs (01_overlay_<proposer>_<rank>.png, 02_nulls_...) into out_dir.
-    Verdicts are ordered passed first, then the rest, each by refined score; the top n_overlays get figures."""
+    Verdicts are ordered passed first, then the rest, each by refined score. Figures for up to n_overlays passing
+    verdicts (the best verdict when none passes), at dpi. Passing poses are grouped by place (pose_groups, same_place_um)."""
     out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
-    vs = sorted(verdicts, key=lambda v: (v.status != "pass", -v.refined_score))
+    vs = sort_verdicts(verdicts)
+    passed = [v for v in vs if v.status == "pass"]
     figs = []
-    for v in vs[:n_overlays]:
+    for v in passed[:n_overlays] or vs[:1]:
         tag = f"{v.hit.proposer}_{v.hit.rank}"
         o = overlay_figure(iv, ex, v.refined_affine, out / f"01_overlay_{tag}.png",
-                           title=f"{tag} {v.status} refined score {v.refined_score:.3g}")
-        n = null_strip_figure(v, out / f"02_nulls_{tag}.png")
+                           title=f"{tag} {v.status} refined score {v.refined_score:.3g}", dpi=dpi)
+        n = null_strip_figure(v, out / f"02_nulls_{tag}.png", dpi=dpi)
         figs.append((tag, o.name, n.name))
 
     L = ["# Registration run", "", "## Prior", ""]
@@ -148,15 +166,27 @@ def report(verdicts, iv, ex, out_dir, *, prior, hits_by_proposer, n_overlays=3) 
                      f"| {_f(p.get('f'), '.3f')} | {np.round(p.get('centre_ex_um', []), 0).tolist()} | {edge} |")
         L.append("")
     L += ["## Verdicts (passed first, then by refined score)", "",
-          "| proposer | rank | status | refined score | near n/valid/max/median/raw max | far n/valid/max/median/raw max | notes |",
-          "|---|---|---|---|---|---|---|"]
+          "| proposer | rank | status | refined score | margin | near n/valid/max/median/raw max | far n/valid/max/median/raw max | notes |",
+          "|---|---|---|---|---|---|---|---|"]
     stats = {}
     for v in vs:
         st = {g: _group_stats(v, g) for g in ("near", "far")}
         stats[id(v)] = st
         cell = lambda s: f"{s['count']}/{s['valid']}/{_f(s['max'])}/{_f(s['median'])}/{_f(s['raw_max'])}"
-        L.append(f"| {v.hit.proposer} | {v.hit.rank} | {v.status} | {v.refined_score:.4g} | {cell(st['near'])} | {cell(st['far'])} "
+        L.append(f"| {v.hit.proposer} | {v.hit.rank} | {v.status} | {v.refined_score:.4g} | {v.margin:.2f}x | {cell(st['near'])} | {cell(st['far'])} "
                  f"| {'; '.join(v.notes) or '-'} |")
+    groups = pose_groups(passed, iv.grid, same_place_um)
+    L += ["", f"## Passing poses by place (within {same_place_um:g} um median)", ""]
+    if len(groups) > 1:
+        L += [f"**Passes at {len(groups)} different places: they cannot all be right.** Trust the best margin only after "
+              "checking its overlay.", ""]
+    for i, g in enumerate(groups):
+        L.append(f"- place {i}: " + "; ".join(
+            f"{v.hit.proposer} #{v.hit.rank} z {v.refined_score:.3g} margin {v.margin:.2f}x"
+            + (f" ({pose_distance(g[0].refined_affine, v.refined_affine, iv.grid)[0]:.1f} um from the best)" if j else "")
+            for j, v in enumerate(g)))
+    if not groups:
+        L.append("- no pass")
     L += ["", "## Figures", ""]
     for tag, o, n in figs:
         L += [f"### {tag}", f"![overlay]({o})", f"![nulls]({n})", ""]
@@ -165,7 +195,8 @@ def report(verdicts, iv, ex, out_dir, *, prior, hits_by_proposer, n_overlays=3) 
     run = dict(prior={k: val for k, val in vars(prior).items()},
                hits_by_proposer={k: [_hit_dict(h) for h in hs] for k, hs in hits_by_proposer.items()},
                verdicts=[dict(hit=_hit_dict(v.hit), refined_affine=np.asarray(v.refined_affine).tolist(),
-                              refined_score=float(v.refined_score), status=v.status, notes=v.notes, null_stats=stats[id(v)],
+                              refined_score=float(v.refined_score), margin=float(v.margin), status=v.status, notes=v.notes,
+                              null_stats=stats[id(v)],
                               nulls=[dict(group=n.group, seed_affine=np.asarray(n.seed_affine).tolist(),
                                           refined_affine=np.asarray(n.refined_affine).tolist(), score=float(n.score),
                                           end_lat_um=float(n.end_lat_um), end_z_um=float(n.end_z_um),

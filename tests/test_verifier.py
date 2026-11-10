@@ -19,6 +19,9 @@ def test_verifier_pass_and_fail(gpu):
     v = DescentVerifier(s.iv_cells, s.iv_grid, s.ex_cells, s.ex_tissue, n_near=10, n_far=10, min_valid=5, min_valid_far=5)
     good = v.verify([_hit(_perturbed(s))], prior)[0]
     assert good.status == "pass" and good.refined_score > max(x.score for x in good.nulls if x.valid)
+    kw = dict(n_near=10, n_far=10, min_valid=5, min_valid_far=5, min_margin=good.margin * 1.01)
+    strict = DescentVerifier(s.iv_cells, s.iv_grid, s.ex_cells, s.ex_tissue, **kw).verify([_hit(_perturbed(s))], prior)[0]
+    assert good.margin > 1 and strict.status == "fail" and any("min_margin" in n for n in strict.notes)
     vn = DescentVerifier(n.iv_cells, n.iv_grid, n.ex_cells, n.ex_tissue)  # default 30 + 30 nulls: a noise hit beats them all ~1/61 of the time
     assert vn.verify([_hit(n.truth)], prior)[0].status == "fail"
 

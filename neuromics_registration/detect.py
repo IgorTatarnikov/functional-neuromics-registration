@@ -111,12 +111,15 @@ def _resample(a, shape, order):
     return ndi.zoom(a, [n / s for n, s in zip(shape, a.shape)], order=order)
 
 
-def exvivo_planes(vol: Volume, tissue: Volume, pia_z_um, ex_pia_side, *, px_um=3.4, dz_um=4.0, band_um=27.0,
+def exvivo_planes(vol: Volume, tissue: Volume, prior, *, pia_z_um=None, px_um=3.4, dz_um=4.0, band_um=27.0,
                   dog_um=(2.0, 15.0), edge_um=50.0) -> Planes:
     """Planes dz_um [um] apart, depth 0 .. (shallowest available depth - 10 um) below the pia surface pia_z_um
-    (given on tissue's lateral grid, um), linearly interpolated in z, box-averaged over band_um [um] of depth,
+    (given on tissue's lateral grid, um; None = pia_surface(tissue, prior.ex_pia_side)), linearly interpolated in z, box-averaged over band_um [um] of depth,
     log1p -> DoG (dog_um [um]) -> z-score in the mask. Mask = tissue (resampled) & all planes inside the stack,
     eroded 2 px, edge_um [um] border off. Port of 101_br_ncc.target."""
+    ex_pia_side = prior.ex_pia_side
+    if pia_z_um is None:
+        pia_z_um = pia_surface(tissue, ex_pia_side)
     e = np.asarray(vol.data, np.float32)
     nz, ny, nx = e.shape
     vz, vy, vx = vol.voxel_um

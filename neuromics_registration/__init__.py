@@ -1,36 +1,39 @@
 """In-vivo -> ex-vivo volume registration. Affine convention: 4x4 maps in-vivo um (z = depth below slice 0, y, x)
 to ex um (z, y, x) of the ex array as stored.
 
+    import logging
     import neuromics_registration as nr
+    logging.basicConfig(level=logging.INFO)                                     # stage progress and pose counts
 
-    prior = nr.Prior(ex_pia_side="z_max", iv_pia_side="first_slice",
-                     lateral_scale=(0.55, 0.97), axial_factor=(0.6, 1.05), mirror=None)
-    iv = nr.io.read_tiff("green.tiff", voxel_um=(2.0, 0.75, 0.75))              # (z, y, x) in um
-    iv = nr.io.orient_invivo(iv, prior.iv_pia_side)                             # slice 0 nearest the pia
-    iv_valid = nr.preprocess.invivo_mask(iv)                                    # motion-correction padding off
-    iv = nr.preprocess.positive(iv)                                             # int16 -> min 1
-    ex = nr.io.read_nd2("20x.nd2", channel=1, bin_xy=4)
-    ex_background = nr.io.read_nd2("20x.nd2", channel=0, bin_xy=4)
+    prior = nr.Prior(ex_pia_side="z_max", iv_pia_side="first_slice", mirror=False, rotation_deg=(170, 210),
+                     lateral_scale=(0.92, 1.15), axial_factor=(0.30, 0.55))     # narrow ranges: minutes, not hours
+    iv = nr.io.read_tiff("green.tiff", voxel_um=(2.0, 0.75, 0.75))              # declared voxel, see Prior
+    ch = nr.io.read_nd2("20x.nd2", channels=(0, 1), bin_xy=4)                   # one pass: DAPI 0, EGFP 1
+    run = nr.register(iv, ch[1], ch[0], prior, "derivatives/<dataset>/run1", cache_dir="derivatives/<dataset>/cache",
+                      verifier_kw=dict(min_margin=1.5))
+    for v in run.verdicts:                                                      # passed first, best first
+        print(v.summary())                                                      # 'cellfft #0 pass z 28.7 margin 7.00x ...'
 
-    ex_tissue = nr.detect.tissue_mask(ex_background)                            # bool Volume on ex's grid
-    iv_cells, _ = nr.detect.cells(iv, soma_um=8.0, mask=iv_valid)
-    ex_cells, _ = nr.detect.cells(ex, soma_um=8.0, mask=ex_tissue)
+The stages nr.register chains, for a custom chain (pipeline.py is the reference wiring):
 
-    hits_cells = nr.propose.CellFFT(iv_cells, iv.grid, ex_cells, ex.grid).propose(prior, top_k=20)
-    pia = nr.detect.pia_surface(ex_tissue, prior.ex_pia_side)
-    planes = nr.detect.exvivo_planes(ex, ex_tissue, pia, prior.ex_pia_side)
-    hits_ncc = nr.propose.PatchNCC(nr.detect.invivo_bands(iv), planes).propose(prior, top_k=20)
-
+    iv = nr.io.orient_invivo(iv, prior); iv_valid = nr.preprocess.invivo_mask(iv); iv = nr.preprocess.positive(iv)
+    ex_tissue = nr.detect.tissue_mask(ex_background)
+    iv_cells, _ = nr.detect.cells(iv, mask=iv_valid); ex_cells, _ = nr.detect.cells(ex, mask=ex_tissue)
+    hits_cells = nr.propose.CellFFT(iv_cells, iv.grid, ex_cells, ex.grid).propose(prior, top_k=5)
+    planes = nr.detect.exvivo_planes(ex, ex_tissue, prior)
+    hits_ncc = nr.propose.PatchNCC(nr.detect.invivo_bands(iv), planes).propose(prior, top_k=5)
     verdicts = nr.validate.DescentVerifier(iv_cells, iv.grid, ex_cells, ex_tissue).verify(hits_cells + hits_ncc, prior)
-    nr.qc.report(verdicts, iv, ex, "derivatives/<dataset>/neuromics_run1", prior=prior,
-                 hits_by_proposer={"cellfft": hits_cells, "patchncc": hits_ncc})
+    nr.qc.report(verdicts, iv, ex, out_dir, prior=prior, hits_by_proposer={"cellfft": hits_cells, "patchncc": hits_ncc})
 
-Pinned by tests/test_pipeline.py on a synthetic pair.
+Comparing with a known pose: nr.transform.pose_distance(A, B, iv.grid) -> (median, max) um; nr.transform.reframe for
+another declared voxel or a cropped stack. Pinned by tests/test_pipeline.py on a synthetic pair.
 """
-from . import detect, io, preprocess, propose, qc, synth, validate
+from . import detect, io, preprocess, propose, qc, synth, transform, validate
 from .io import Grid, Volume
+from .pipeline import Run, register
 from .prior import Prior
 from .propose.base import Hit
 from .validate.base import Verdict
 
-__all__ = ["io", "detect", "propose", "validate", "qc", "synth", "Prior", "Volume", "Grid", "Hit", "Verdict"]
+__all__ = ["io", "detect", "propose", "validate", "qc", "synth", "transform", "register", "Run", "Prior", "Volume", "Grid",
+           "Hit", "Verdict"]

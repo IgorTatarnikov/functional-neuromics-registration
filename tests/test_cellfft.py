@@ -33,7 +33,7 @@ def test_cellfft_finds_truth(gpu, side):
 def test_cellfft_flags_grid_edge(gpu):
     s = make_pair(seed=3, scale=0.8)
     hits = CellFFT(s.iv_cells, s.iv_grid, s.ex_cells, s.ex_grid, scale_ratio=1.05).propose(
-        _narrow(s, "z_max", scale=(0.70, 0.80)), top_k=5)
+        _narrow(s, "z_max", scale=(0.70, 0.76)), top_k=5)  # truth 0.8 outside: best sits on the edge
     best = next(h for h in hits if _near(h, s))
     assert "scale" in best.params["edge"]
 

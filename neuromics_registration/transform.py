@@ -4,8 +4,31 @@ import numpy as np
 
 def apply(A, P):
     """Apply 4x4 affine A to points P (N,3) in um (z, y, x); returns (N,3) um."""
-    P = np.asarray(P, float).reshape(-1, 3)
+    A, P = np.asarray(A, float), np.asarray(P, float).reshape(-1, 3)
     return P @ A[:3, :3].T + A[:3, 3]
+
+
+def pose_distance(A, B, grid, n=4) -> tuple[float, float]:
+    """(median, max) um between where A and B put an n^3 lattice spanning the in-vivo grid (in-vivo um -> ex um)."""
+    L = np.stack(np.meshgrid(*[np.linspace(0, e, n) for e in grid.extent_um], indexing="ij"), -1).reshape(-1, 3)
+    d = np.linalg.norm(apply(A, L) - apply(B, L), axis=1)
+    return float(np.median(d)), float(d.max())
+
+
+def reframe(A, *, iv_voxel=None, iv_origin_um=(0.0, 0.0, 0.0), ex_origin_um=(0.0, 0.0, 0.0)):
+    """A (in-vivo um -> ex um) re-expressed for other array frames, applied in-vivo voxel first.
+    iv_voxel=(old, new): the in-vivo voxel declared when A was made and the one now declared (um = index x voxel).
+    iv_origin_um: where the new in-vivo array's index 0 sits in the old one, um in the new voxel (an in-vivo crop from
+    slice a: (a * vz, 0, 0)). ex_origin_um: the same for the ex array (an ex crop from plane b: (b * ex_vz, 0, 0))."""
+    A = np.asarray(A, float)
+    D = np.eye(4)
+    if iv_voxel is not None:
+        old, new = (np.asarray(v, float) for v in iv_voxel)
+        D[:3, :3] = np.diag(old / new)
+    Ti, Te = np.eye(4), np.eye(4)
+    Ti[:3, 3] = iv_origin_um
+    Te[:3, 3] = -np.asarray(ex_origin_um, float)
+    return Te @ A @ D @ Ti
 
 
 def fit_affine(src, dst, base=None, min_z_spread=30.0):

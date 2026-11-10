@@ -43,28 +43,33 @@ def read_tiff(path, voxel_um, name="", channel: int | None = None, channel_axis:
     return from_array(a, voxel_um, name or str(path))
 
 
-def read_nd2(path, channel: int, bin_xy: int = 1, name="") -> Volume:
-    """Read one channel plane by plane; voxel size (z, y, x) um from the nd2 metadata;
-    mean-bin xy by bin_xy as each plane arrives (peak memory ~ one binned channel)."""
+def read_nd2(path, channel: int | None = None, bin_xy: int = 1, name="", *, channels=None):
+    """Read plane by plane; voxel size (z, y, x) um from the nd2 metadata; mean-bin xy by bin_xy as each plane arrives
+    (peak memory ~ the binned channels read). channel=c -> one Volume; channels=(c0, c1, ...) -> {c: Volume} from one
+    pass over the file (one read of a large stitch for e.g. EGFP + DAPI)."""
     import nd2
+    if (channel is None) == (channels is None):
+        raise ValueError("give exactly one of channel or channels")
+    chans = [channel] if channels is None else [int(c) for c in channels]
     with nd2.ND2File(path) as f:
         sz = f.sizes
         nc = sz.get("C", 1)
-        if not 0 <= channel < nc:
-            raise ValueError(f"channel {channel} out of range, valid 0..{nc - 1}")
+        for c in chans:
+            if not 0 <= c < nc:
+                raise ValueError(f"channel {c} out of range, valid 0..{nc - 1}")
         vx, vy, vz = f.voxel_size()
-        nz, ny, nx = sz.get("Z", 1), sz["Y"], sz["X"]
+        nz = sz.get("Z", 1)
         k = bin_xy
-        out = None
+        out = {}
         for z in range(nz):
             a = np.asarray(f.read_frame(z))  # (C, Y, X), or (Y, X) without a C axis
-            if "C" in sz:
-                a = a[channel]
-            a = _bin_array(a[None], k)[0]
-            if out is None:
-                out = np.empty((nz,) + a.shape, a.dtype)
-            out[z] = a
-    return from_array(out, (vz, vy * k, vx * k), name or str(path))
+            for c in chans:
+                b = _bin_array((a[c] if "C" in sz else a)[None], k)[0]
+                if c not in out:
+                    out[c] = np.empty((nz,) + b.shape, b.dtype)
+                out[c][z] = b
+    vols = {c: from_array(d, (vz, vy * k, vx * k), name or f"{path} ch{c}") for c, d in out.items()}
+    return vols if channels is not None else vols[channel]
 
 
 def _bin_array(d, k, chunk=8):
@@ -86,8 +91,9 @@ def bin_xy(vol: Volume, k: int) -> Volume:
     return from_array(_bin_array(vol.data, k), (vz, vy * k, vx * k), vol.name)
 
 
-def orient_invivo(vol: Volume, iv_pia_side: str) -> Volume:
-    """Return the stack with slice 0 nearest the pia."""
+def orient_invivo(vol: Volume, iv_pia_side) -> Volume:
+    """Return the stack with slice 0 nearest the pia. iv_pia_side: "first_slice" / "last_slice", or a Prior."""
+    iv_pia_side = getattr(iv_pia_side, "iv_pia_side", iv_pia_side)
     if iv_pia_side == "last_slice":
         return Volume(vol.data[::-1], vol.voxel_um, vol.name)
     if iv_pia_side != "first_slice":

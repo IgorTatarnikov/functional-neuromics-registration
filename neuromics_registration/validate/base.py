@@ -23,7 +23,7 @@ class NullResult:
     valid: bool
 
 
-@dataclass
+@dataclass(repr=False)
 class Verdict:
     hit: Hit
     refined_affine: np.ndarray
@@ -31,6 +31,24 @@ class Verdict:
     status: Literal["pass", "fail", "undetermined"]
     nulls: list[NullResult]
     notes: list[str] = field(default_factory=list)
+
+    @property
+    def margin(self) -> float:
+        """refined_score / best valid null score (inf if that is <= 0, nan if there is no valid null)."""
+        s = [n.score for n in self.nulls if n.valid]
+        if not s:
+            return float("nan")
+        return self.refined_score / max(s) if max(s) > 0 else float("inf")
+
+    def summary(self) -> str:
+        """'cellfft #0 pass z 28.5 margin 2.30x (54 valid nulls) truth may be close'."""
+        n = sum(x.valid for x in self.nulls)
+        s = (f"{self.hit.proposer} #{self.hit.rank} {self.status} z {self.refined_score:.3g} margin {self.margin:.2f}x "
+             f"({n} valid null{'s' * (n != 1)})")
+        return s + "".join(f"; {x}" for x in self.notes)
+
+    def __repr__(self):
+        return f"Verdict({self.summary()})"
 
 
 class Validator(Protocol):

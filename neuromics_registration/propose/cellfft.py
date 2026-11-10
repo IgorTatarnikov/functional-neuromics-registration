@@ -23,6 +23,9 @@ Deviations from br_search:
 - Non-finite peaks (fully masked map) are dropped instead of stored as -inf hits.
 - The per-combo key includes tilt: (mirror, scale, f, tilt).
 - score_pose takes prior= (depth sign and pad = map origin); default = the prior of the last propose()."""
+import logging
+import time
+
 import numpy as np
 
 from ..io import Grid
@@ -30,6 +33,8 @@ from ..prior import Prior
 from ..transform import fit_affine, pose_to_affine
 from ..vote import combine, combo_key, dedupe, pool_max, rank_per_combo, top_peaks
 from .base import Hit, edge_flags
+
+log = logging.getLogger(__name__)
 
 
 class CellFFT:
@@ -44,7 +49,7 @@ class CellFFT:
 
     def __init__(self, iv_cells, iv_grid: Grid, ex_cells, ex_grid: Grid, *, voxel_um=6.0, sigma_match_um=(6, 4, 4),
                  sigma_density_um=(6, 30, 30), occ=0.1, n_bands=3, tiles=(2, 2), min_cells=20, pool=(2, 3, 3),
-                 lm_window=(3, 5, 5), rot_step=2.0, scale_ratio=1.07, f_step=0.15, peaks_per_pose=3, per_combo=0,
+                 lm_window=(3, 5, 5), rot_step=2.0, scale_ratio=1.07, f_step=0.05, peaks_per_pose=3, per_combo=0,
                  ex_pia_z_um: float | None = None):
         self.iv = np.asarray(iv_cells, float)[:, :3]
         self.S = self.iv - iv_grid.centre_um  # br_search raw - C0
@@ -157,6 +162,10 @@ class CellFFT:
         sign, vx, P = prior.depth_sign, self.vx, np.array(self.pool)
         grids = dict(rot_deg=prior.rotations(self.rot_step), scale=prior.lateral_scales(self.scale_ratio),
                      f=prior.axial_factors(self.f_step))
+        n = len(prior.mirrors()) * len(prior.tilts) * len(grids["scale"]) * len(grids["f"]) * len(grids["rot_deg"])
+        log.info("cellfft: %d poses (mirror %d x tilt %d x scale %d x f %d x rot %d)", n, len(prior.mirrors()),
+                 len(prior.tilts), len(grids["scale"]), len(grids["f"]), len(grids["rot_deg"]))
+        t0 = time.perf_counter()
         pad = self._pad(prior)
         ex = self._ex_volumes(pad)
         zwin = None if win is None else np.sort(self.ex_pia_z_um + sign * np.asarray(win, float))  # ex z of slice 0
@@ -216,4 +225,5 @@ class CellFFT:
                 edge.append("depth")
             p.update(edge=edge, combo_z=float(cz[combo_key(h)]), z_slice0_ex=z0,
                      landmarks_iv=np.array(X), landmarks_ex=np.array(Y))
+        log.info("cellfft: %d hits in %.0f s%s", len(kept), time.perf_counter() - t0, f"; best {kept[0].summary()}" if kept else "")
         return kept
