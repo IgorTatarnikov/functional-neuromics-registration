@@ -31,6 +31,15 @@ packages = ["neuromics_registration"]
 dev = [
     "pytest>=9.2.0",
 ]
+docs = [
+    "linkify-it-py>=2.2.0",
+    "myst-parser>=5.1.0",
+    "pydata-sphinx-theme>=0.24.0",
+    "sphinx>=9.2.0",
+    "sphinx-autodoc-typehints>=3.17.5",
+    "sphinx-design>=0.7.0",
+    "sphinx-sitemap>=2.9.0",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

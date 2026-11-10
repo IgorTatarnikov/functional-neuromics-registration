@@ -140,7 +140,7 @@ def pose_groups(verdicts, grid: Grid, tol_um=30.0):
 
 
 def report(verdicts, iv, ex, out_dir, *, prior, hits_by_proposer, n_overlays=3, dpi=DPI, same_place_um=30.0) -> Path:
-    """Write SUMMARY.md, run.json and numbered PNGs (01_overlay_<proposer>_<rank>.png, 02_nulls_...) into out_dir.
+    """Write SUMMARY.md, run.json and numbered PNGs (``01_overlay_<proposer>_<rank>.png``, ``02_nulls_...``) into out_dir.
     Verdicts are ordered passed first, then the rest, each by refined score. Figures for up to n_overlays passing
     verdicts (the best verdict when none passes), at dpi. Passing poses are grouped by place (pose_groups, same_place_um)."""
     out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)

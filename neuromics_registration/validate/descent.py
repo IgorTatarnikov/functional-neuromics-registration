@@ -5,6 +5,7 @@ Score z = (C - E) / sqrt(E + 1): the ex cells, mapped into in-vivo um by the inv
 Gaussians, peak 1) and E on D (the same cells, wide Gaussians, same mass), so E is the C expected from the local in-vivo density.
 
 Deviations from 133:
+
 - Pose = a perturbation of the seed affine, in in-vivo um about the in-vivo FOV middle (pivot): x -> T(t) P M(p) P^-1 (A^-1 e),
   p = (tilt y, tilt x, drift y, drift x, rot, lateral scale, axial factor f). 133 swept (tilt, azimuth, rot, scale, d0, w, v) of
   its section frame, whose tilted depth axis gave both plane tilt and lateral drift with depth; here they are separate affine

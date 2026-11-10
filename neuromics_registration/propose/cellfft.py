@@ -1,8 +1,10 @@
 """CellFFT proposer: 3D cell-constellation FFT search, port of scripts/br_search.py (ex_volumes, pieces, search).
 
 Each in-vivo cell piece (n_bands depth bands x tiles lateral tiles) is splatted at a pose and cross-correlated with the
-blurred ex cells over all translations:
+blurred ex cells over all translations::
+
     z(t) = (C - E) / sqrt((E + 0.25 rho n_piece) sum g^2),
+
 C = small-blur match mass, E = tissue-normalised density (chance mass), rho = median density, g = the C blur kernel.
 Piece maps are max-pooled and summed; the top peaks per pose are deduped and each surviving hit gets a full affine from
 per-piece landmarks (best offset near the peak at the piece centroid) fitted by least squares (tilt + shear).
@@ -11,6 +13,7 @@ br_search options not ported (add when needed): ANISO (in-vivo y/x pixel aspect 
 LPRIOR (FOV centre restricted to dense ex cell areas), EXFLAT (ex pia flattening), IVROI / PGRID (in-vivo crop / piece grid).
 
 Deviations from br_search:
+
 - ZPRIOR is pia-relative: Prior.depth_window_um (lo, hi) = ex depth below the pia of slice 0 at the FOV centre, so ex z
   lies in sort(ex_pia_z_um + depth_sign * [lo, hi]); needs ex_pia_z_um. Hits whose z_slice0_ex is within one pooled
   z-block (pool[0] * voxel_um) of a window bound get "depth" in params["edge"].

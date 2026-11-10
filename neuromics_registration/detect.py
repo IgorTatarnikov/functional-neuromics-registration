@@ -1,6 +1,7 @@
 """CPU detection and image-product helpers (scipy / skimage). Nothing here writes files.
 
 Deliberate deviations from the reference scripts (pvb_cells, br_cells, br_search, 101_br_ncc):
+
 - cells: soma_um is a parameter (DoG sigma = soma_um/(2*1.414) um, = 4/1.414 at 8 um); mask may be an array or a Volume;
   exclude_border is a keyword (default (1, 6, 6) voxels, as the reference).
 - tissue_mask: takes a Volume (the reference took channel 0 of an array); parameters are keywords.

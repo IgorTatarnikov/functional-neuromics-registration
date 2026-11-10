@@ -16,7 +16,7 @@ def null_seeds(A, rng, n, r_range_um) -> list[np.ndarray]:
 
 
 def end_distance(A_null, A_hit, centre_iv_um) -> tuple[float, float]:
-    """(lateral, |z|) ex um between the in-vivo point centre_iv_um mapped by A_null and by A_hit."""
+    """(lateral, ``|z|``) ex um between the in-vivo point centre_iv_um mapped by A_null and by A_hit."""
     d = apply(A_null, [centre_iv_um])[0] - apply(A_hit, [centre_iv_um])[0]
     return float(np.hypot(d[1], d[2])), float(abs(d[0]))
 

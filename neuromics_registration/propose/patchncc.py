@@ -8,6 +8,7 @@ drift * (d_b - mean d); mean over bands, max over (d0, f, drift) -> z-scored ove
 (the map argmax, 101.hit); hits are ranked on that score, deduped, and the top_k survivors get a landmark affine.
 
 Deviations from 101_br_ncc / iaa2_search / pvb_fit:
+
 - Depth units per in-vivo um: band depth d_b is um below slice 0 of the oriented stack (101: slice index), so f and
   drift are ex um per in-vivo um (101's FS and DRIFT are per slice: divide by the z-step; 697L 2 um: f 0.30-0.60, drift 0.05).
 - Pose scale = ex um per in-vivo um; the warp scale is scale * bands.px_um / planes.px_um target px per template px
@@ -16,7 +17,7 @@ Deviations from 101_br_ncc / iaa2_search / pvb_fit:
   Patch offsets are taken from the data centre in padded px (101: 255.5, the same for symmetric padding).
 - Patch side = int(patch_frac * G); centres at patch_centres_frac * G unless patch_centres_px (101: PS 192, PCY, PCX).
   A patch starts at round(centre) - side // 2 and its centre is start + (side - 1) / 2 (101: centre - 0.5).
-- d0 grid = np.arange(*d0_um), or prior.depth_window_um (lo..hi) at d0_um's step when set; f grid = prior.axial_factors(f_step) (101: D0, FS env).
+- d0 grid = ``np.arange(*d0_um)``, or prior.depth_window_um (lo..hi) at d0_um's step when set; f grid = prior.axial_factors(f_step) (101: D0, FS env).
 - The MaskedNCC FFT size follows the largest scale used (101: default SCALES max 1.24); NCC values are unchanged.
 - Landmarks (pvb_fit.landmarks) use the same patches and (d0, f) grid as the score plus the score's drift grid (pvb_fit had
   no drift): band b is read at peak - its drift shift, so per-band landmarks carry the drift. Each (d0, f, drift) map is

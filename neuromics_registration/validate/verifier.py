@@ -3,6 +3,7 @@ refine2), refine near and far null seeds the same way, pass = the refined hit be
 br_search.verify).
 
 Deviations from br_search.verify:
+
 - Refine = coarse-to-fine coordinate descent on the density score (br_search: local grid scan of the mutual-NN match z, then ICP).
 - Far nulls (200-600 um) in addition to the 30 near nulls (30-150 um); same rng stream, near seeds drawn first, so the
   near seeds equal br_search's for the same seed.

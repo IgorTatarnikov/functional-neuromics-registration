@@ -40,7 +40,7 @@ def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_
     """In-vivo Volume iv (as acquired: oriented here from prior.iv_pia_side) -> ex Volume ex. ex_background: the
     Volume the ex tissue mask is made from (e.g. DAPI / autofluorescence); None = ex itself. prior: frame facts and
     search ranges (Prior). out_dir: the report (qc.report). proposers: any of "cellfft", "patchncc"; top_k hits each.
-    soma_um: detect.cells soma diameter, both sides. *_kw: keywords for CellFFT, PatchNCC, detect.exvivo_planes,
+    soma_um: detect.cells soma diameter, both sides. ``*_kw``: keywords for CellFFT, PatchNCC, detect.exvivo_planes,
     DescentVerifier (e.g. min_margin=1.5) and qc.report. cache_dir: the ex detections are saved there, keyed on the ex
     shape, voxel, name, soma_um and tissue mask size, and reloaded on a rerun (delete the dir when the data changes in
     place). tissue_mask=False: no ex tissue mask, the entire ex stack is used (ex_background unused): ex cells everywhere,
