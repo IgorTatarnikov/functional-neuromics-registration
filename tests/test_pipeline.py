@@ -1,4 +1,5 @@
 """nr.register (the documented entry point) on a synthetic pair stored last-slice-at-pia."""
+import json
 import logging
 
 import numpy as np
@@ -26,8 +27,18 @@ def test_register(gpu, tmp_path, caplog):
     log = caplog.text
     assert "poses" in log and "true in-vivo px" in log and "verified" in log
     assert list((tmp_path / "cache").glob("ex_cells_*.npy"))
-    again = nr.register(iv, s.ex, None, prior, tmp_path / "run2", proposers=("cellfft",), **kw)  # cached ex cells
+    # time-course plane given as a slice index of the stack as acquired (pia last): register flips it to the pose's z.
+    # Shallow plane (25th percentile of cell depth), so a missed flip would put it far from its ex cells.
+    k = int(np.percentile(s.iv_cells[:, 0], 25) / s.iv.voxel_um[0])
+    k_acq = iv.data.shape[0] - 1 - k
+    again = nr.register(iv, s.ex, None, prior, tmp_path / "run2", proposers=("cellfft",),
+                        timecourse=[("tc", iv.data[k_acq], k_acq)], **kw)  # cached ex cells
     assert np.array_equal(again.ex_cells, run.ex_cells) and set(again.hits) == {"cellfft"}
+    tc = json.loads((tmp_path / "run2/run.json").read_text())["timecourse"]["cellfft_0"][0]
+    assert tc["z_um"] == k * s.iv.voxel_um[0] and tc["matched"] > tc["chance"] + 0.2, tc
+    with pytest.raises(ValueError, match="lateral shape"):
+        nr.register(iv, s.ex, None, prior, tmp_path / "run5", proposers=("cellfft",),
+                    timecourse=[("bad", iv.data[k_acq][::2, ::2], k_acq)], **kw)
 
     nomask = nr.register(iv, s.ex, None, prior, tmp_path / "run3", proposers=("cellfft",), tissue_mask=False, **kw)
     assert nomask.verdicts[0].status == "pass"  # CellFFT + verifier on the entire ex stack

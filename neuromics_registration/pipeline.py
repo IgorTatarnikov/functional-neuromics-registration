@@ -58,6 +58,10 @@ def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_
         raise ValueError("tissue_mask=False: PatchNCC needs the ex pia surface, which comes from the tissue mask; "
                          "use proposers=('cellfft',) or give planes_kw=dict(pia_z_um=...)")
     if timecourse:
+        bad = [name for name, img, _ in timecourse if np.shape(img)[-2:] != iv.grid.shape[1:]]
+        if bad:
+            raise ValueError(f"time-course planes {bad}: lateral shape differs from the in-vivo stack {iv.grid.shape[1:]}; "
+                             "they must share its pixel size (resample them onto the stack's lateral grid first)")
         nz, vz = iv.grid.shape[0], iv.voxel_um[0]
         flip = prior.iv_pia_side == "last_slice"
         timecourse = [(name, img, ((nz - 1 - k) if flip else k) * vz) for name, img, k in timecourse]

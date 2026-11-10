@@ -236,6 +236,8 @@ def report(verdicts, iv, ex, out_dir, *, prior, hits_by_proposer, n_overlays=3, 
         if timecourse:
             if ex_cells is None:
                 raise ValueError("timecourse needs ex_cells")
+            if any(np.shape(img)[-2:] != iv.grid.shape[1:] for _, img, _ in timecourse):
+                raise ValueError(f"time-course planes must have the in-vivo stack's lateral shape {iv.grid.shape[1:]}")
             rows = timecourse_match(timecourse, v.refined_affine, ex_cells, voxel_yx_um=iv.voxel_um[1:], **(timecourse_kw or {}))
             f = timecourse_figure(rows, timecourse, iv.voxel_um[1:], out / f"03_timecourse_{tag}.png",
                                   title=f"{tag} {v.status}: time-course planes", dpi=dpi)
