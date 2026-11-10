@@ -6,7 +6,9 @@ from pathlib import Path
 from matplotlib.figure import Figure  # no pyplot: never touches the caller's backend or open figures
 import numpy as np
 from scipy import ndimage as ndi
+from scipy.spatial import cKDTree
 
+from . import detect, preprocess
 from .io import Grid, Volume
 from .transform import apply, pose_distance
 
@@ -108,6 +110,80 @@ def null_strip_figure(verdict, path, *, dpi=DPI) -> Path:
     return _save(fig, path, dpi)
 
 
+def _mutual_nn(P, E, radius_um, w):
+    """bool (len(P),): P[i] and its nearest E are each other's nearest neighbour within radius_um, distances on (z, y, x) * w."""
+    if len(P) == 0 or len(E) == 0:
+        return np.zeros(len(P), bool)
+    d, j = cKDTree(E * w).query(P * w, distance_upper_bound=radius_um)
+    ok = np.isfinite(d)
+    i = np.flatnonzero(ok)
+    ok[i[cKDTree(P * w).query(E[j[i]] * w)[1] != i]] = False
+    return ok
+
+
+def plane_cells(img, voxel_yx_um, *, soma_um=8.0) -> np.ndarray:
+    """Cells detected on one 2D in-vivo plane image (detect.cells on a 1-slice volume): (N, 2) um (y, x)."""
+    v = preprocess.positive(Volume(np.asarray(img, np.float32)[None], (1.0, *voxel_yx_um)))
+    return detect.cells(v, soma_um=soma_um, exclude_border=(0, 6, 6))[0][:, 1:]
+
+
+def timecourse_match(planes, A, ex_cells, *, voxel_yx_um, soma_um=8.0, radius_um=5.0, z_weight=0.5) -> list[dict]:
+    """% of the cells recorded in each time-course plane that land on an ex cell at affine A (in-vivo um -> ex um).
+    planes: (name, 2D image, z_um) with z_um the plane's depth in A's in-vivo frame (depth below slice 0 of the
+    oriented stack). Cells: plane_cells on the image itself, placed at z_um. Matched = mutual nearest neighbour with an
+    ex cell (N,3 um) within radius_um, distances in ex um with z scaled by z_weight (the in-vivo axial resolution is
+    poor; Module 2 scripts/30). chance = the same matching with the plane's cells rotated 90 deg about the FOV centre.
+    Returns one row per plane plus "all" (pooled): plane, z_um, n_cells, n_matched, matched, chance (fractions, nan
+    when no cells); plane rows also carry yx_um (N,2) and ok (N,) for figures."""
+    E, w = np.asarray(ex_cells, float).reshape(-1, 3), np.array([z_weight, 1.0, 1.0])
+    rows = []
+    for name, img, z in planes:
+        yx = plane_cells(img, voxel_yx_um, soma_um=soma_um)
+        c = (np.array(np.shape(img)[-2:]) - 1) / 2 * np.asarray(voxel_yx_um)
+        rot = np.c_[yx[:, 1] - c[1], c[0] - yx[:, 0]] + c
+        ok = _mutual_nn(apply(A, np.c_[np.full(len(yx), z), yx]), E, radius_um, w)
+        okc = _mutual_nn(apply(A, np.c_[np.full(len(yx), z), rot]), E, radius_um, w)
+        rows.append(dict(plane=name, z_um=float(z), n_cells=len(yx), n_matched=int(ok.sum()),
+                         matched=float(ok.mean()) if len(yx) else np.nan, chance=float(okc.mean()) if len(yx) else np.nan,
+                         n_chance=int(okc.sum()), yx_um=yx, ok=ok))
+    n = sum(r["n_cells"] for r in rows)
+    rows.append(dict(plane="all", z_um=np.nan, n_cells=n, n_matched=sum(r["n_matched"] for r in rows),
+                     matched=sum(r["n_matched"] for r in rows) / n if n else np.nan,
+                     chance=sum(r["n_chance"] for r in rows) / n if n else np.nan, n_chance=sum(r["n_chance"] for r in rows)))
+    return rows
+
+
+def timecourse_figure(rows, planes, voxel_yx_um, path, *, title="", max_px=512, dpi=DPI) -> Path:
+    """One panel per time-course plane: the plane image (lateral stride so it is <= max_px) with its cells, matched
+    green, unmatched red (rows from timecourse_match, same order as planes)."""
+    n = len(planes)
+    nc = min(n, 3)
+    fig = Figure(figsize=(6 * nc, 6.4 * -(-n // nc))); axs = np.atleast_1d(fig.subplots(-(-n // nc), nc, squeeze=False)).ravel()
+    vy, vx = voxel_yx_um
+    for ax, r, (name, img, _) in zip(axs, rows, planes):
+        s = max(1, int(np.ceil(max(np.shape(img)) / max_px)))
+        a = np.asarray(img, np.float32)[::s, ::s]
+        ax.imshow(_norm(a), cmap="gray", extent=(0, a.shape[1] * s * vx, a.shape[0] * s * vy, 0))
+        for m, col in ((r["ok"], "lime"), (~r["ok"], "red")):
+            ax.scatter(r["yx_um"][m, 1], r["yx_um"][m, 0], s=60, facecolors="none", edgecolors=col, linewidths=1)
+        ax.set_title(f"{name} z {r['z_um']:.0f} um: {r['n_matched']}/{r['n_cells']} matched ({_f(r['matched'], '.0%')}), "
+                     f"chance {_f(r['chance'], '.0%')}", fontsize=FS - 2)
+        ax.set_xlabel("x (um)", fontsize=FS); ax.tick_params(labelsize=FS - 2)
+    for ax in axs[n:]:
+        ax.set_axis_off()
+    if title: fig.suptitle(title, fontsize=FS + 2)
+    fig.tight_layout()
+    return _save(fig, path, dpi)
+
+
+def _timecourse_lines(rows):
+    L = ["| plane | z um | cells | matched | % matched | chance |", "|---|---|---|---|---|---|"]
+    for r in rows:
+        L.append(f"| {r['plane']} | {_f(r['z_um'], '.0f')} | {r['n_cells']} | {r['n_matched']} | {_f(r['matched'], '.1%')} "
+                 f"| {_f(r['chance'], '.1%')} |")
+    return L
+
+
 def _group_stats(v, g):
     ns = [n for n in v.nulls if n.group == g]
     sc = [n.score for n in ns if n.valid]
@@ -116,7 +192,7 @@ def _group_stats(v, g):
 
 
 def _f(x, fmt=".3g"):
-    return "-" if x is None else format(x, fmt)
+    return "-" if x is None or (isinstance(x, float) and np.isnan(x)) else format(x, fmt)
 
 
 def _hit_dict(h):
@@ -139,20 +215,31 @@ def pose_groups(verdicts, grid: Grid, tol_um=30.0):
     return groups
 
 
-def report(verdicts, iv, ex, out_dir, *, prior, hits_by_proposer, n_overlays=3, dpi=DPI, same_place_um=30.0) -> Path:
+def report(verdicts, iv, ex, out_dir, *, prior, hits_by_proposer, n_overlays=3, dpi=DPI, same_place_um=30.0,
+           timecourse=None, ex_cells=None, timecourse_kw=None) -> Path:
     """Write SUMMARY.md, run.json and numbered PNGs (``01_overlay_<proposer>_<rank>.png``, ``02_nulls_...``) into out_dir.
     Verdicts are ordered passed first, then the rest, each by refined score. Figures for up to n_overlays passing
-    verdicts (the best verdict when none passes), at dpi. Passing poses are grouped by place (pose_groups, same_place_um)."""
+    verdicts (the best verdict when none passes), at dpi. Passing poses are grouped by place (pose_groups, same_place_um).
+    timecourse: (name, 2D image, z_um) planes recorded as time courses, z_um in the oriented in-vivo frame; with
+    ex_cells (N,3 um) each figured verdict gets the time-course match table (timecourse_match, keywords timecourse_kw;
+    lateral voxel = iv's) and ``03_timecourse_<tag>.png``."""
     out = Path(out_dir); out.mkdir(parents=True, exist_ok=True)
     vs = sort_verdicts(verdicts)
     passed = [v for v in vs if v.status == "pass"]
-    figs = []
+    figs, tc = [], {}
     for v in passed[:n_overlays] or vs[:1]:
         tag = f"{v.hit.proposer}_{v.hit.rank}"
         o = overlay_figure(iv, ex, v.refined_affine, out / f"01_overlay_{tag}.png",
                            title=f"{tag} {v.status} refined score {v.refined_score:.3g}", dpi=dpi)
         n = null_strip_figure(v, out / f"02_nulls_{tag}.png", dpi=dpi)
         figs.append((tag, o.name, n.name))
+        if timecourse:
+            if ex_cells is None:
+                raise ValueError("timecourse needs ex_cells")
+            rows = timecourse_match(timecourse, v.refined_affine, ex_cells, voxel_yx_um=iv.voxel_um[1:], **(timecourse_kw or {}))
+            f = timecourse_figure(rows, timecourse, iv.voxel_um[1:], out / f"03_timecourse_{tag}.png",
+                                  title=f"{tag} {v.status}: time-course planes", dpi=dpi)
+            tc[tag] = (rows, f.name)
 
     L = ["# Registration run", "", "## Prior", ""]
     L += [f"- {k}: {val}" for k, val in vars(prior).items() if k != "notes"]
@@ -176,6 +263,10 @@ def report(verdicts, iv, ex, out_dir, *, prior, hits_by_proposer, n_overlays=3, 
         L.append(f"| {v.hit.proposer} | {v.hit.rank} | {v.status} | {v.refined_score:.4g} | {v.margin:.2f}x | {cell(st['near'])} | {cell(st['far'])} "
                  f"| {'; '.join(v.notes) or '-'} |")
     groups = pose_groups(passed, iv.grid, same_place_um)
+    if tc:
+        L += ["", "## Time-course planes (cells detected on each plane, % with a mutual-NN ex cell at the pose)", ""]
+        for tag, (rows, _) in tc.items():
+            L += [f"### {tag}", ""] + _timecourse_lines(rows) + [""]
     L += ["", f"## Passing poses by place (within {same_place_um:g} um median)", ""]
     if len(groups) > 1:
         L += [f"**Passes at {len(groups)} different places: they cannot all be right.** Trust the best margin only after "
@@ -189,7 +280,7 @@ def report(verdicts, iv, ex, out_dir, *, prior, hits_by_proposer, n_overlays=3, 
         L.append("- no pass")
     L += ["", "## Figures", ""]
     for tag, o, n in figs:
-        L += [f"### {tag}", f"![overlay]({o})", f"![nulls]({n})", ""]
+        L += [f"### {tag}", f"![overlay]({o})", f"![nulls]({n})"] + ([f"![timecourse]({tc[tag][1]})"] if tag in tc else []) + [""]
     (out / "SUMMARY.md").write_text("\n".join(L))
 
     run = dict(prior={k: val for k, val in vars(prior).items()},
@@ -201,6 +292,8 @@ def report(verdicts, iv, ex, out_dir, *, prior, hits_by_proposer, n_overlays=3, 
                                           refined_affine=np.asarray(n.refined_affine).tolist(), score=float(n.score),
                                           end_lat_um=float(n.end_lat_um), end_z_um=float(n.end_z_um),
                                           tissue_fraction=float(n.tissue_fraction), valid=bool(n.valid)) for n in v.nulls])
-                         for v in vs])
+                         for v in vs],
+               timecourse={tag: [{k: val for k, val in r.items() if k not in ("yx_um", "ok")} for r in rows]
+                           for tag, (rows, _) in tc.items()})
     (out / "run.json").write_text(json.dumps(run, indent=1, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o)))
     return out / "SUMMARY.md"

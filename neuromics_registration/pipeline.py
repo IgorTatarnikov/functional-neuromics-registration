@@ -36,7 +36,7 @@ class Run:
 
 def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_k=5, soma_um=8.0, cellfft_kw=None,
              patchncc_kw=None, planes_kw=None, verifier_kw=None, report_kw=None, cache_dir=None,
-             tissue_mask=True) -> Run:
+             tissue_mask=True, timecourse=None) -> Run:
     """In-vivo Volume iv (as acquired: oriented here from prior.iv_pia_side) -> ex Volume ex. ex_background: the
     Volume the ex tissue mask is made from (e.g. DAPI / autofluorescence); None = ex itself. prior: frame facts and
     search ranges (Prior). out_dir: the report (qc.report). proposers: any of "cellfft", "patchncc"; top_k hits each.
@@ -48,6 +48,8 @@ def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_
     pia, which comes from the mask (without it, the stack face), so it needs planes_kw=dict(pia_z_um=...) then. On
     697L and the 695 swap pair this left every CellFFT pose and verdict unchanged (derivatives/neuromics_solved/
     SUMMARY.md, "no ex tissue mask"); untested on small ex volumes, where off-tissue far nulls would be easy competitors.
+    timecourse: (name, 2D image, slice index in iv as acquired) for the planes recorded as time courses; the report
+    then gives % of each plane's cells matched at the pose (qc.timecourse_match), the QC that matters downstream.
     Progress goes to logging.getLogger("neuromics_registration") at INFO."""
     bad = set(proposers) - set(PROPOSERS)
     if bad or not proposers:
@@ -55,6 +57,10 @@ def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_
     if not tissue_mask and "patchncc" in proposers and "pia_z_um" not in (planes_kw or {}):
         raise ValueError("tissue_mask=False: PatchNCC needs the ex pia surface, which comes from the tissue mask; "
                          "use proposers=('cellfft',) or give planes_kw=dict(pia_z_um=...)")
+    if timecourse:
+        nz, vz = iv.grid.shape[0], iv.voxel_um[0]
+        flip = prior.iv_pia_side == "last_slice"
+        timecourse = [(name, img, ((nz - 1 - k) if flip else k) * vz) for name, img, k in timecourse]
     t = {}
 
     @contextmanager
@@ -100,7 +106,8 @@ def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_
         v = DescentVerifier(iv_cells, iv.grid, ex_cells, ex_tissue, **(verifier_kw or {}))
         verdicts = v.verify([h for hs in hits.values() for h in hs], prior)
     with stage("report"):
-        path = qc.report(verdicts, iv, ex, out_dir, prior=prior, hits_by_proposer=hits, **(report_kw or {}))
+        path = qc.report(verdicts, iv, ex, out_dir, prior=prior, hits_by_proposer=hits, timecourse=timecourse,
+                         ex_cells=ex_cells, **(report_kw or {}))
     return Run(hits, qc.sort_verdicts(verdicts), iv_cells, ex_cells, t, path)
 
 
