@@ -34,6 +34,9 @@ def test_register(gpu, tmp_path, caplog):
     again = nr.register(iv, s.ex, None, prior, tmp_path / "run2", proposers=("cellfft",),
                         timecourse=[("tc", iv.data[k_acq], k_acq)], **kw)  # cached ex cells
     assert np.array_equal(again.ex_cells, run.ex_cells) and set(again.hits) == {"cellfft"}
+    r = nr.load_run(tmp_path / "run2")  # register saves the run
+    assert r.timecourse[0].slice_index == k_acq and r.timecourse[0].z_um == k * s.iv.voxel_um[0]
+    assert len(r.timecourse[0].cells_yx_um) > 0 and r.ex_grid == s.ex.grid
     tc = json.loads((tmp_path / "run2/run.json").read_text())["timecourse"]["cellfft_0"][0]
     assert tc["z_um"] == k * s.iv.voxel_um[0] and tc["matched"] > tc["chance"] + 0.2, tc
     with pytest.raises(ValueError, match="lateral shape"):

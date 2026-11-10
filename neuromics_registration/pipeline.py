@@ -1,37 +1,138 @@
 """nr.register: the documented chain (orient, masks, cells, proposers, verifier, report) in one call. Every stage stays
 public in its module for a custom chain; this file is only the wiring and the frame facts taken from the Prior."""
 import hashlib
+import json
 import logging
+import os
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 import numpy as np
 
 from . import detect, io, preprocess, qc
+from .io import Grid
+from .prior import Prior
 from .propose import CellFFT, PatchNCC
+from .propose.base import Hit
 from .validate import DescentVerifier
+from .validate.base import NullResult, Verdict
 
 log = logging.getLogger(__name__)
 PROPOSERS = ("cellfft", "patchncc")
 
 
+@dataclass(repr=False, eq=False)
+class TimecoursePlane:
+    """One in-vivo plane recorded as a time course. slice_index: the plane in the in-vivo stack as acquired. z_um: its
+    depth in the oriented in-vivo frame (the affine's input z). image: the time-course mean image (ny, nx), as given.
+    cells_yx_um: (N, 2) um cells detected on image (qc.plane_cells) when the run was made, frozen: a cell's id is its
+    row index, so reviews keyed on it stay valid when the detector changes."""
+    name: str
+    slice_index: int
+    z_um: float
+    image: np.ndarray
+    cells_yx_um: np.ndarray
+
+
 @dataclass(repr=False)
 class Run:
     """hits: proposer name -> its top-K Hits. verdicts: passed first, best first (qc.sort_verdicts). iv_cells / ex_cells:
-    (N, 3) um detections (in-vivo oriented, slice 0 at the pia). timings: stage -> s. summary_path: the report's SUMMARY.md."""
+    (N, 3) um detections (in-vivo oriented, slice 0 at the pia). timings: stage -> s. summary_path: the report's SUMMARY.md.
+    prior: the Prior used. iv_grid: the oriented in-vivo grid. ex_grid: the ex grid the affines map into (a review must
+    pass an ex volume on this grid). soma_um: detection soma diameter. timecourse: the time-course planes (TimecoursePlane).
+    Saved with save_run, reopened with load_run."""
     hits: dict
     verdicts: list
     iv_cells: np.ndarray
     ex_cells: np.ndarray
     timings: dict
     summary_path: Path
+    prior: Prior | None = None
+    iv_grid: Grid | None = None
+    ex_grid: Grid | None = None
+    soma_um: float | None = None
+    timecourse: list = field(default_factory=list)
 
     def __repr__(self):
         n = sum(v.status == "pass" for v in self.verdicts)
         best = f"; best {self.verdicts[0].summary()}" if self.verdicts else ""
         return f"Run({len(self.verdicts)} verdicts, {n} pass{best})"
+
+
+def _hit_meta(h):
+    return dict(score=float(h.score), proposer=h.proposer, rank=int(h.rank), params=h.params)
+
+
+def _grid_meta(g):
+    return None if g is None else dict(shape=list(g.shape), voxel_um=list(g.voxel_um))
+
+
+def _grid(d):
+    return None if d is None else Grid(tuple(int(x) for x in d["shape"]), tuple(float(x) for x in d["voxel_um"]))
+
+
+def _tuples(x):
+    return tuple(_tuples(y) for y in x) if isinstance(x, list) else x
+
+
+def save_run(run: Run, out_dir) -> Path:
+    """Write run to out_dir as run_export.json (scalars, prior, grids) + run_export.npz (arrays, no pickle); returns the
+    json path. Image volumes are not saved: pass them again when reviewing (load_run)."""
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    arr = dict(iv_cells=np.asarray(run.iv_cells, float).reshape(-1, 3), ex_cells=np.asarray(run.ex_cells, float).reshape(-1, 3))
+    hits = {}
+    for name, hs in run.hits.items():
+        hits[name] = [_hit_meta(h) for h in hs]
+        for i, h in enumerate(hs):
+            arr[f"hit_{name}_{i}"] = np.asarray(h.affine, float)
+    verdicts = []
+    for i, v in enumerate(run.verdicts):
+        arr[f"verdict{i}_hit"] = np.asarray(v.hit.affine, float)
+        arr[f"verdict{i}_refined"] = np.asarray(v.refined_affine, float)
+        nulls = []
+        for j, n in enumerate(v.nulls):
+            arr[f"verdict{i}_null{j}_seed"] = np.asarray(n.seed_affine, float)
+            arr[f"verdict{i}_null{j}_refined"] = np.asarray(n.refined_affine, float)
+            nulls.append(dict(group=n.group, score=float(n.score), end_lat_um=float(n.end_lat_um), end_z_um=float(n.end_z_um),
+                              tissue_fraction=float(n.tissue_fraction), valid=bool(n.valid)))
+        verdicts.append(dict(hit=_hit_meta(v.hit), refined_score=float(v.refined_score), status=v.status, notes=list(v.notes),
+                             nulls=nulls))
+    planes = []
+    for i, p in enumerate(run.timecourse):
+        arr[f"tc{i}_image"] = np.asarray(p.image)
+        arr[f"tc{i}_cells"] = np.asarray(p.cells_yx_um, float).reshape(-1, 2)
+        planes.append(dict(name=p.name, slice_index=int(p.slice_index), z_um=float(p.z_um)))
+    meta = dict(hits=hits, verdicts=verdicts, timings=run.timings, timecourse=planes,
+                summary_path=os.path.relpath(run.summary_path, out), soma_um=run.soma_um,
+                prior=None if run.prior is None else vars(run.prior), iv_grid=_grid_meta(run.iv_grid),
+                ex_grid=_grid_meta(run.ex_grid))
+    np.savez(out / "run_export.npz", allow_pickle=False, **arr)
+    path = out / "run_export.json"
+    path.write_text(json.dumps(meta, indent=1, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o)))
+    return path
+
+
+def load_run(out_dir) -> Run:
+    """The Run save_run wrote to out_dir. Hit params come back json-native (arrays as lists)."""
+    out = Path(out_dir)
+    m = json.loads((out / "run_export.json").read_text())
+    with np.load(out / "run_export.npz", allow_pickle=False) as z:
+        a = {k: z[k] for k in z.files}
+    hit = lambda d, A: Hit(affine=A, score=d["score"], proposer=d["proposer"], rank=d["rank"], params=d["params"])
+    hits = {name: [hit(d, a[f"hit_{name}_{i}"]) for i, d in enumerate(hs)] for name, hs in m["hits"].items()}
+    verdicts = [Verdict(hit(d["hit"], a[f"verdict{i}_hit"]), a[f"verdict{i}_refined"], d["refined_score"], d["status"],
+                        [NullResult(n["group"], a[f"verdict{i}_null{j}_seed"], a[f"verdict{i}_null{j}_refined"], n["score"],
+                                    n["end_lat_um"], n["end_z_um"], n["tissue_fraction"], n["valid"])
+                         for j, n in enumerate(d["nulls"])], d["notes"])
+                for i, d in enumerate(m["verdicts"])]
+    planes = [TimecoursePlane(p["name"], p["slice_index"], p["z_um"], a[f"tc{i}_image"], a[f"tc{i}_cells"])
+              for i, p in enumerate(m["timecourse"])]
+    prior = None if m["prior"] is None else Prior(**{f.name: _tuples(m["prior"][f.name]) for f in fields(Prior)})
+    return Run(hits, verdicts, a["iv_cells"], a["ex_cells"], m["timings"], out / m["summary_path"], prior=prior,
+               iv_grid=_grid(m["iv_grid"]), ex_grid=_grid(m["ex_grid"]), soma_um=m["soma_um"], timecourse=planes)
 
 
 def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_k=5, soma_um=8.0, cellfft_kw=None,
@@ -49,7 +150,9 @@ def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_
     697L and the 695 swap pair this left every CellFFT pose and verdict unchanged (derivatives/neuromics_solved/
     SUMMARY.md, "no ex tissue mask"); untested on small ex volumes, where off-tissue far nulls would be easy competitors.
     timecourse: (name, 2D mean image of the time course, slice index in iv as acquired) for the planes recorded as time courses; the report
-    then gives % of each plane's cells matched at the pose (qc.timecourse_match), the QC that matters downstream.
+    then gives % of each plane's cells matched at the pose (qc.timecourse_match), the QC that matters downstream, and
+    Run.timecourse keeps the planes with their cells for review (nr.review).
+    The run is saved to out_dir (save_run; reopen with load_run).
     Progress goes to logging.getLogger("neuromics_registration") at INFO."""
     bad = set(proposers) - set(PROPOSERS)
     if bad or not proposers:
@@ -64,7 +167,9 @@ def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_
                              "they must share its pixel size (resample them onto the stack's lateral grid first)")
         nz, vz = iv.grid.shape[0], iv.voxel_um[0]
         flip = prior.iv_pia_side == "last_slice"
-        timecourse = [(name, img, ((nz - 1 - k) if flip else k) * vz) for name, img, k in timecourse]
+        tc_planes = [TimecoursePlane(name, int(k), ((nz - 1 - k) if flip else k) * vz, np.asarray(img),
+                                     qc.plane_cells(img, iv.voxel_um[1:], soma_um=soma_um)) for name, img, k in timecourse]
+        timecourse = [(p.name, p.image, p.z_um) for p in tc_planes]
     t = {}
 
     @contextmanager
@@ -112,7 +217,10 @@ def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_
     with stage("report"):
         path = qc.report(verdicts, iv, ex, out_dir, prior=prior, hits_by_proposer=hits, timecourse=timecourse,
                          ex_cells=ex_cells, **(report_kw or {}))
-    return Run(hits, qc.sort_verdicts(verdicts), iv_cells, ex_cells, t, path)
+    run = Run(hits, qc.sort_verdicts(verdicts), iv_cells, ex_cells, t, path, prior=prior, iv_grid=iv.grid, ex_grid=ex.grid,
+              soma_um=float(soma_um), timecourse=tc_planes if timecourse else [])
+    save_run(run, out_dir)
+    return run
 
 
 def _ex_cells(ex, ex_tissue, soma_um, cache_dir):

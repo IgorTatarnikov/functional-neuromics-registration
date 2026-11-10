@@ -30,10 +30,10 @@ another declared voxel or a cropped stack. Pinned by tests/test_pipeline.py on a
 """
 from . import detect, io, preprocess, propose, qc, synth, transform, validate
 from .io import Grid, Volume
-from .pipeline import Run, register
+from .pipeline import Run, TimecoursePlane, load_run, register, save_run
 from .prior import Prior
 from .propose.base import Hit
 from .validate.base import Verdict
 
 __all__ = ["io", "detect", "propose", "validate", "qc", "synth", "transform", "register", "Run", "Prior", "Volume", "Grid",
-           "Hit", "Verdict"]
+           "Hit", "Verdict", "save_run", "load_run", "TimecoursePlane"]
