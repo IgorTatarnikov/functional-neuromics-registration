@@ -33,6 +33,8 @@ def _verdict(A=None, score=9.0, status="pass", rank=0, nulls=None):
 def test_margin_is_refined_over_best_valid_null():
     assert _verdict().margin == pytest.approx(3.0)
     assert np.isnan(_verdict(nulls=[]).margin)
+    assert _verdict(score=2.0, nulls=[_null(-1.0)]).margin == np.inf  # beats a non-positive best null
+    assert np.isnan(_verdict(score=-3.0, nulls=[_null(-1.0)]).margin)  # below it: no meaningful ratio
 
 
 def test_summaries_are_one_line():

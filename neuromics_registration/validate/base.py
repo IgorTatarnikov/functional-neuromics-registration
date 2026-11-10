@@ -34,11 +34,14 @@ class Verdict:
 
     @property
     def margin(self) -> float:
-        """refined_score / best valid null score (inf if that is <= 0, nan if there is no valid null)."""
+        """refined_score / best valid null score; nan without a valid null. A best null <= 0: inf if the hit beats it,
+        else nan (no meaningful ratio)."""
         s = [n.score for n in self.nulls if n.valid]
         if not s:
             return float("nan")
-        return self.refined_score / max(s) if max(s) > 0 else float("inf")
+        if max(s) > 0:
+            return self.refined_score / max(s)
+        return float("inf") if self.refined_score > max(s) else float("nan")
 
     def summary(self) -> str:
         """'cellfft #0 pass z 28.5 margin 2.30x (54 valid nulls) truth may be close'."""
