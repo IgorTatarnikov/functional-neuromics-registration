@@ -911,6 +911,14 @@ dev = [
     { name = "setuptools-scm" },
     { name = "tox" },
 ]
+gpu = [
+    { name = "cupy-cuda12x", extra = ["ctk"] },
+]
+napari = [
+    { name = "napari", extra = ["pyqt6"] },
+]
+
+[package.dev-dependencies]
 docs = [
     { name = "linkify-it-py" },
     { name = "myst-parser" },
@@ -921,41 +929,39 @@ docs = [
     { name = "sphinx-design" },
     { name = "sphinx-sitemap" },
 ]
-gpu = [
-    { name = "cupy-cuda12x", extra = ["ctk"] },
-]
-napari = [
-    { name = "napari", extra = ["pyqt6"] },
-]
 
 [package.metadata]
 requires-dist = [
     { name = "coverage", marker = "extra == 'dev'" },
     { name = "cupy-cuda12x", extras = ["ctk"], marker = "extra == 'gpu'" },
-    { name = "linkify-it-py", marker = "extra == 'docs'" },
     { name = "matplotlib" },
     { name = "mypy", marker = "extra == 'dev'" },
-    { name = "myst-parser", marker = "extra == 'docs'" },
     { name = "napari", extras = ["pyqt6"], marker = "extra == 'napari'" },
     { name = "nd2" },
     { name = "numpy", specifier = ">=2" },
     { name = "pre-commit", marker = "extra == 'dev'" },
-    { name = "pydata-sphinx-theme", marker = "extra == 'docs'" },
     { name = "pytest", marker = "extra == 'dev'" },
     { name = "pytest-cov", marker = "extra == 'dev'" },
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "scikit-image" },
     { name = "scipy" },
     { name = "setuptools-scm", marker = "extra == 'dev'" },
-    { name = "setuptools-scm", marker = "extra == 'docs'" },
-    { name = "sphinx", marker = "extra == 'docs'" },
-    { name = "sphinx-autodoc-typehints", marker = "extra == 'docs'" },
-    { name = "sphinx-design", marker = "extra == 'docs'" },
-    { name = "sphinx-sitemap", marker = "extra == 'docs'" },
     { name = "tifffile" },
     { name = "tox", marker = "extra == 'dev'" },
 ]
-provides-extras = ["gpu", "napari", "dev", "docs"]
+provides-extras = ["gpu", "napari", "dev"]
+
+[package.metadata.requires-dev]
+docs = [
+    { name = "linkify-it-py" },
+    { name = "myst-parser" },
+    { name = "pydata-sphinx-theme" },
+    { name = "setuptools-scm" },
+    { name = "sphinx" },
+    { name = "sphinx-autodoc-typehints" },
+    { name = "sphinx-design" },
+    { name = "sphinx-sitemap" },
+]
 
 [[package]]
 name = "heapdict"

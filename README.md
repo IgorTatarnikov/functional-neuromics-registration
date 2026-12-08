@@ -22,11 +22,14 @@ pre-commit install
 pytest                      # GPU tests skip themselves without CUDA
 ```
 
-Build the docs locally (the same command CI runs; warnings are errors):
+Build the docs locally with Sphinx and make, as the NIU packages and CI do:
 
 ```sh
-pip install -r docs/requirements.txt
-sphinx-build docs/source docs/build -b html -W --keep-going
+pip install -e . --group docs   # or: uv sync --group docs
+cd docs
+make html          # -> docs/build/html (warnings are errors)
+make linkcheck     # CI runs this too
+make clean         # remove build/ and the generated API pages
 ```
 
 CI: `.github/workflows/test_and_deploy.yml` (lint + tests on pushes and PRs, PyPI upload on tags) and

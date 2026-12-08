@@ -52,6 +52,8 @@ dev = [
   "ruff",
   "setuptools-scm",
 ]
+
+[dependency-groups]
 docs = [
   "linkify-it-py",
   "myst-parser",

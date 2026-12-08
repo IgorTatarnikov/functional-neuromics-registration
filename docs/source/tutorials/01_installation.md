@@ -24,7 +24,7 @@ pip install -e ".[gpu,napari,dev]"
 ```
 
 The extras: `gpu` (cupy, needed for registration), `napari` (the review and curation windows), `dev` (pytest, ruff,
-pre-commit, tox), `docs` (Sphinx).
+pre-commit, tox). The Sphinx docs dependencies are the `docs` dependency group (`pip install . --group docs`).
 
 ## Check the install
 
