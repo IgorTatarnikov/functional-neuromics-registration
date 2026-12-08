@@ -47,3 +47,22 @@ def test_register(gpu, tmp_path, caplog):
     assert nomask.verdicts[0].status == "pass"  # CellFFT + verifier on the entire ex stack
     with pytest.raises(ValueError, match="pia"):
         nr.register(iv, s.ex, None, prior, tmp_path / "run4", tissue_mask=False, **kw)  # PatchNCC needs the mask
+
+
+def test_register_band_refine(gpu, tmp_path):
+    """band_refine: hits are refined before the verifier; the proposer's affine / f are kept in params["band_refine"]."""
+    s = nr.synth.make_pair(seed=4, render=True, rot_deg=200.0, keep=0.6, ex_extent_um=(260, 1400, 1400))
+    prior = nr.Prior(ex_pia_side="z_max", iv_pia_side="last_slice", mirror=False, rotation_deg=(190, 210),
+                     lateral_scale=(0.74, 0.86), axial_factor=(0.8, 1.0), depth_window_um=(20.0, 60.0))
+    iv = nr.Volume(s.iv.data[::-1], s.iv.voxel_um)
+    run = nr.register(iv, s.ex, None, prior, tmp_path / "run", proposers=("cellfft",), top_k=1, cache_dir=tmp_path / "cache",
+                      band_refine=dict(dz_um=(24.0, 12.0), lat_um=15.0),
+                      verifier_kw=dict(n_near=10, n_far=10, min_valid=5, min_valid_far=5))
+    h = run.hits["cellfft"][0]; br = h.params["band_refine"]
+    assert {"ok", "median_ncc", "rounds", "f_proposer", "affine_proposer"} <= set(br) and "band_refine" in run.timings
+    c = s.iv_grid.centre_um
+    d = lambda A: np.linalg.norm(apply(A, [c])[0] - apply(s.truth, [c])[0])
+    assert d(h.affine) <= d(np.array(br["affine_proposer"])) + 2.0 and d(h.affine) < 10.0
+    assert run.verdicts[0].status == "pass"
+    h2 = nr.load_run(tmp_path / "run").hits["cellfft"][0]  # saved with the run
+    assert h2.params["band_refine"]["f_proposer"] == br["f_proposer"]

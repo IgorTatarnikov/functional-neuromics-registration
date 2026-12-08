@@ -22,6 +22,8 @@ The stages nr.register chains, for a custom chain (pipeline.py is the reference 
     hits_cells = nr.propose.CellFFT(iv_cells, iv.grid, ex_cells, ex.grid).propose(prior, top_k=5)
     planes = nr.detect.exvivo_planes(ex, ex_tissue, prior)
     hits_ncc = nr.propose.PatchNCC(nr.detect.invivo_bands(iv), planes).propose(prior, top_k=5)
+    br = nr.validate.BandRefiner(iv, ex, iv_valid=iv_valid)                    # optional (register(band_refine=True)):
+    for h in hits_cells + hits_ncc: h.affine = br.refine(h.affine).affine       # image-NCC depth-axis refinement, no cells
     verdicts = nr.validate.DescentVerifier(iv_cells, iv.grid, ex_cells, ex_tissue).verify(hits_cells + hits_ncc, prior)
     nr.qc.report(verdicts, iv, ex, out_dir, prior=prior, hits_by_proposer={"cellfft": hits_cells, "patchncc": hits_ncc})
 

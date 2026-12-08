@@ -16,7 +16,7 @@ from .io import Grid
 from .prior import Prior
 from .propose import CellFFT, PatchNCC
 from .propose.base import Hit
-from .validate import DescentVerifier
+from .validate import BandRefiner, DescentVerifier
 from .validate.base import NullResult, Verdict
 
 log = logging.getLogger(__name__)
@@ -137,7 +137,7 @@ def load_run(out_dir) -> Run:
 
 def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_k=5, soma_um=8.0, cellfft_kw=None,
              patchncc_kw=None, planes_kw=None, bands_kw=None, verifier_kw=None, report_kw=None, cache_dir=None,
-             tissue_mask=True, timecourse=None) -> Run:
+             tissue_mask=True, timecourse=None, band_refine=None) -> Run:
     """In-vivo Volume iv (as acquired: oriented here from prior.iv_pia_side) -> ex Volume ex. ex_background: the
     Volume the ex tissue mask is made from (e.g. DAPI / autofluorescence); None = ex itself. prior: frame facts and
     search ranges (Prior). out_dir: the report (qc.report). proposers: any of "cellfft", "patchncc"; top_k hits each.
@@ -152,6 +152,10 @@ def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_
     timecourse: (name, 2D mean image of the time course, slice index in iv as acquired) for the planes recorded as time courses; the report
     then gives % of each plane's cells matched at the pose (qc.timecourse_match), the QC that matters downstream, and
     Run.timecourse keeps the planes with their cells for review (nr.review).
+    band_refine: True or BandRefiner keywords: each hit's affine is refined by image-NCC depth bands (validate.BandRefiner)
+    before the verifier; params["band_refine"] keeps the proposer's affine and f and the refinement rounds (a refinement
+    with too few usable cells leaves the hit unchanged). Use it whenever the depth axis matters and the cell verifier
+    cannot pair cells (dark somata): PatchNCC's f / d0 are pulled off by a wrong ex pia (OLI-M-0107 f 0.62 -> 0.95).
     The run is saved to out_dir (save_run; reopen with load_run).
     Progress goes to logging.getLogger("neuromics_registration") at INFO."""
     bad = set(proposers) - set(PROPOSERS)
@@ -216,6 +220,19 @@ def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_
             pkw = {k: v for k, v in (planes_kw or {}).items() if k != "pia_z_um"}
             planes = detect.exvivo_planes(ex, ex_tissue, prior, pia_z_um=pia, **pkw)
             hits["patchncc"] = PatchNCC(detect.invivo_bands(iv, **(bands_kw or {})), planes, **(patchncc_kw or {})).propose(prior, top_k)
+    if band_refine:
+        with stage("band_refine"):
+            br = BandRefiner(iv, ex, iv_valid=iv_valid, **({} if band_refine is True else dict(band_refine)))
+            for h in (h for hs in hits.values() for h in hs):
+                r = br.refine(h.affine)
+                h.params["band_refine"] = dict(ok=r.ok, median_ncc=r.median_ncc, rounds=r.rounds, f_proposer=h.params.get("f"),
+                                               affine_proposer=np.asarray(h.affine, float).tolist())
+                if r.ok:
+                    h.affine = r.affine
+                    h.params["f"] = float(prior.depth_sign * r.affine[0, 0])
+                log.info("band refine %s #%d: ok %s, median NCC %.3f, f %s -> %.3f", h.proposer, h.rank, r.ok, r.median_ncc,
+                         h.params["band_refine"]["f_proposer"], h.params["f"])
+            del br
     with stage("verify"):
         v = DescentVerifier(iv_cells, iv.grid, ex_cells, ex_tissue, **(verifier_kw or {}))
         verdicts = v.verify([h for hs in hits.values() for h in hs], prior)
