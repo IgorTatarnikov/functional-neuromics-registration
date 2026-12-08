@@ -186,6 +186,11 @@ def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_
         iv = preprocess.positive(iv)
         if tissue_mask:
             ex_tissue = detect.tissue_mask(ex if ex_background is None else ex_background)
+            frac = float(np.mean(ex_tissue.data))
+            if frac > 0.95:
+                log.warning("ex tissue mask covers %.1f%% of the stack: the mask volume (%s) is likely bright outside the "
+                            "tissue, which puts the pia at the stack face; check detect.pia_surface or use another channel",
+                            100 * frac, (ex if ex_background is None else ex_background).name)
         else:
             ex_tissue = io.Volume(np.ones(ex.grid.shape, bool), tuple(ex.voxel_um), ex.name)
             log.info("no tissue mask: the entire ex stack is used")
