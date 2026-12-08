@@ -136,13 +136,13 @@ def load_run(out_dir) -> Run:
 
 
 def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_k=5, soma_um=8.0, cellfft_kw=None,
-             patchncc_kw=None, planes_kw=None, verifier_kw=None, report_kw=None, cache_dir=None,
+             patchncc_kw=None, planes_kw=None, bands_kw=None, verifier_kw=None, report_kw=None, cache_dir=None,
              tissue_mask=True, timecourse=None) -> Run:
     """In-vivo Volume iv (as acquired: oriented here from prior.iv_pia_side) -> ex Volume ex. ex_background: the
     Volume the ex tissue mask is made from (e.g. DAPI / autofluorescence); None = ex itself. prior: frame facts and
     search ranges (Prior). out_dir: the report (qc.report). proposers: any of "cellfft", "patchncc"; top_k hits each.
     soma_um: detect.cells soma diameter, both sides. ``*_kw``: keywords for CellFFT, PatchNCC, detect.exvivo_planes,
-    DescentVerifier (e.g. min_margin=1.5) and qc.report. cache_dir: the ex detections are saved there, keyed on the ex
+    detect.invivo_bands (e.g. band_slices for a thin in-vivo stack), DescentVerifier (e.g. min_margin=1.5) and qc.report. cache_dir: the ex detections are saved there, keyed on the ex
     shape, voxel, name, soma_um and tissue mask size, and reloaded on a rerun (delete the dir when the data changes in
     place). tissue_mask=False: no ex tissue mask, the entire ex stack is used (ex_background unused): ex cells everywhere,
     only verifier nulls leaving the array are excluded. CellFFT + verifier only: PatchNCC reads its planes below the
@@ -210,7 +210,7 @@ def register(iv, ex, ex_background, prior, out_dir, *, proposers=PROPOSERS, top_
         with stage("patchncc"):
             pkw = {k: v for k, v in (planes_kw or {}).items() if k != "pia_z_um"}
             planes = detect.exvivo_planes(ex, ex_tissue, prior, pia_z_um=pia, **pkw)
-            hits["patchncc"] = PatchNCC(detect.invivo_bands(iv), planes, **(patchncc_kw or {})).propose(prior, top_k)
+            hits["patchncc"] = PatchNCC(detect.invivo_bands(iv, **(bands_kw or {})), planes, **(patchncc_kw or {})).propose(prior, top_k)
     with stage("verify"):
         v = DescentVerifier(iv_cells, iv.grid, ex_cells, ex_tissue, **(verifier_kw or {}))
         verdicts = v.verify([h for hs in hits.values() for h in hs], prior)
