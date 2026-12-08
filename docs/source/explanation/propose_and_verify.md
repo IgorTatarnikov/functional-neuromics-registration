@@ -19,7 +19,7 @@ The two fail in different ways, so running both and verifying every hit is safer
 
 PatchNCC's lateral pose is usually right, but its depth axis (axial factor `f` and offset `d0`) is weakly determined:
 the band-versus-plane score barely changes when `f` and `d0` trade off. A wrong ex pia estimate then pulls it off.
-On OLI-M-0107 the detected pia sat 71 um too deep and the hit came out at `f` 0.62 instead of 0.95. The verifier only
+On one dark-soma GCaMP dataset the detected pia sat 71 um too deep and the hit came out at `f` 0.62 instead of 0.95. The verifier only
 repairs depth when bright cells pair up, so on dark-soma GCaMP the error survived.
 
 {class}`~neuromics_registration.validate.bandrefine.BandRefiner` (`register(band_refine=True)`) works without cells.
@@ -30,7 +30,7 @@ round that lowers the pose score or flips the depth axis.
 Capture, measured on solved data:
 
 - **Depth:** errors of +-30 um with `f` off by 30% are recovered.
-- **Lateral:** 20 um plus 3 deg is recovered on OLI-M-0107, but not on the thin, sparse IAA1147512 n20 stack. There the
+- **Lateral:** 20 um plus 3 deg is recovered on that dataset, but not on a thin, sparse 20x stack. There the
   guard leaves the pose unchanged.
 
 ## The verifier

@@ -1,6 +1,7 @@
 """In-vivo preprocessing before detect.cells / detect.invivo_bands. Port of
 scripts/br_cells.py (iv_mask and the
-`v - v.min() + 1` offset) so the package reproduces the 697L in-vivo recipe
+`v - v.min() + 1` offset) so the package reproduces the reference in-vivo
+recipe
 without hand-written steps."""
 
 import numpy as np

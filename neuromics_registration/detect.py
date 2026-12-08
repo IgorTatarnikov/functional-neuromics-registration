@@ -14,11 +14,11 @@ br_search, 101_br_ncc):
 - invivo_bands: no padding to 512 (PatchNCC pads); band range/size are
   keywords. The in-vivo DoG sigma is
   dog_um / voxel_um[1] px, which equals 101's fixed 2/15 px when the in-vivo
-  lateral voxel is 1.0 (697L parity run).
+  lateral voxel is 1.0 (parity run).
 - exvivo_planes: the lateral resample is an integer block mean, factor = max(1,
   round(px_um / voxel_y)); px_um is a
   target and the actual plane pixel (factor x voxel_y) is stored in
-  Planes.px_um (697L b4 1.70 um -> 2x -> 3.41 um, as 101).
+  Planes.px_um (e.g. 1.70 um ex voxels -> 2x -> 3.41 um, as 101).
   The pia is resampled by linear zoom and the tissue by nearest zoom to the
   plane grid; the pia can be on any lateral
   grid; both pia sides supported; band_um / dz_um / edge_um are keywords.

@@ -48,7 +48,7 @@ class DescentVerifier:
     (z, y, x) um K / D kernels, coarse to fine; one
     descent per level, each from the last (the final level is 133's kernel; the
     coarse ones widen the capture from ~10 to ~30 um
-    on 697L). descent_kw: keywords for descent.descend (windows, shift,
+    on solved data). descent_kw: keywords for descent.descend (windows, shift,
     limits). n_near / n_far nulls shifted
     near_um / far_um (lo, hi) um laterally from the hit's unrefined affine.
     reconverge_um: (lateral, z) um end-distance

@@ -15,7 +15,7 @@ Deviations from 133:
   133 swept (tilt, azimuth, rot, scale, d0, w, v) of
   its section frame, whose tilted depth axis gave both plane tilt and lateral
   drift with depth; here they are separate affine
-  terms. Drift is needed: 697L's verified pose drifts ~40 um laterally over 700
+  terms. Drift is needed: a verified pose drifts ~40 um laterally over 700
   um of depth and PatchNCC hits carry none.
   133 had no f (section spacing was known); here f is swept too (slab depth
   scale is a search parameter).

@@ -19,7 +19,7 @@ Deviations from 101_br_ncc / iaa2_search / pvb_fit:
 - Depth units per in-vivo um: band depth d_b is um below slice 0 of the
   oriented stack (101: slice index), so f and
   drift are ex um per in-vivo um (101's FS and DRIFT are per slice: divide by
-  the z-step; 697L 2 um: f 0.30-0.60, drift 0.05).
+  the z-step; e.g. 2 um steps: f 0.30-0.60, drift 0.05).
 - Pose scale = ex um per in-vivo um; the warp scale is scale * bands.px_um /
   planes.px_um target px per template px
   (101: um per in-vivo px with IV_UM = 1).
@@ -42,7 +42,7 @@ Deviations from 101_br_ncc / iaa2_search / pvb_fit:
   z-scored over translations where every shifted band is valid (pvb_fit: over
   Sm > -0.5, which after the shifts counts
   wrapped-in invalid borders as valid; their -1s inflate the sd and drift never
-  wins). Without both, 697L's PatchNCC landmarks
+  wins). Without both, PatchNCC landmarks on a solved dataset
   chose f 0.30-0.35 (truth 0.42) and the affine was 28 um (median) off; with
   both, 7 um, inside the verifier's capture.
   Ex z = planes.pia_z_um at the landmark + depth_sign * plane depth (pvb_fit:
@@ -58,7 +58,8 @@ Deviations from 101_br_ncc / iaa2_search / pvb_fit:
   base.
 - Ex lateral um = plane px * planes.px_um, as 101 (ignores the block-mean
   centre offset of (k - 1) / 2 ex voxels, < 1 um
-  at 697L). In-vivo lateral um = data px * bands.px_um on both axes (square
+  on the reference data). In-vivo lateral um = data px * bands.px_um on both
+  axes (square
   in-vivo pixels).
 - One peak per pose (101.hit's argmax; spec 4.3's "top 3 per pose with
   suppression" is CellFFT's), no per-combo ranking.

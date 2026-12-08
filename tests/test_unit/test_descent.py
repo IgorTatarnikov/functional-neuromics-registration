@@ -6,7 +6,8 @@ from neuromics_registration.validate.descent import DensityScore, descend
 
 
 def test_descend_recovers_depth_drift(gpu):
-    """Truth drifts ~0.1 ex um per in-vivo um laterally with depth (697L: ~40
+    """Truth drifts ~0.1 ex um per in-vivo um laterally with depth (solved
+    data: ~40
     um over 700 um); the seed has no drift
     (as PatchNCC landmark affines) but matches at the FOV middle. Descent must
     recover the pose."""

@@ -18,13 +18,13 @@ range. Guard: a round is accepted only if the pose score (median over cells of
 the best-lateral-shift NCC at dz = 0) does
 not drop and the depth axis keeps its sign; otherwise the refinement stops at
 the previous pose (rounds[-1]["rejected"]).
-Without the guard a 20 um + 3 deg lateral seed on the thin IAA1147512 n20 stack
+Without the guard a 20 um + 3 deg lateral seed on a thin, sparse 20x stack
 collapsed f to ~0 (derivatives/band_refine_gate).
 
-Why (derivatives/oli_m0107/SUMMARY.md, 2026-12-03): PatchNCC's depth axis (f,
+Why: PatchNCC's depth axis (f,
 d0) is weakly determined and is pulled
-off when the detected ex pia is wrong (OLI-M-0107: pia 71 um too deep -> f 0.62
-vs 0.95; 697L seed f 0.333 vs 0.421).
+off when the detected ex pia is wrong (seen: pia 71 um too deep -> f 0.62
+vs 0.95; another seed f 0.333 vs 0.421).
 The DescentVerifier repairs depth only when bright cells pair up; this refiner
 does not need cells."""
 

@@ -298,9 +298,8 @@ def register(
     only: PatchNCC reads its planes below the
     pia, which comes from the mask (without it, the stack face), so it needs
     planes_kw=dict(pia_z_um=...) then. On
-    697L and the 695 swap pair this left every CellFFT pose and verdict
-    unchanged (derivatives/neuromics_solved/
-    SUMMARY.md, "no ex tissue mask"); untested on small ex volumes, where
+    three solved datasets this left every CellFFT pose and verdict
+    unchanged; untested on small ex volumes, where
     off-tissue far nulls would be easy competitors.
     timecourse: (name, 2D mean image of the time course, slice index in iv as
     acquired) for the planes recorded as time courses; the report
@@ -314,7 +313,7 @@ def register(
     with too few usable cells leaves the hit unchanged). Use it whenever the
     depth axis matters and the cell verifier
     cannot pair cells (dark somata): PatchNCC's f / d0 are pulled off by a
-    wrong ex pia (OLI-M-0107 f 0.62 -> 0.95).
+    wrong ex pia (seen: f 0.62 -> 0.95).
     The run is saved to out_dir (save_run; reopen with load_run).
     Progress goes to logging.getLogger("neuromics_registration") at INFO."""
     bad = set(proposers) - set(PROPOSERS)

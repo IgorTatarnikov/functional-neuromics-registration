@@ -20,7 +20,7 @@ class Prior:
     px x scale. detect.cells' soma_um and the
     verifier kernels are in declared in-vivo um too, so verifier scores compare
     only between runs with the same
-    declared voxel (697L: z 28.7 at 0.75 um/px, 36.5 at 1 um/px, same cells).
+    declared voxel (e.g. z 28.7 at 0.75 um/px, 36.5 at 1 um/px, same cells).
 
     depth_window_um: depth of in-vivo slice 0 below the pia (um); sets
     PatchNCC's d0 grid and limits CellFFT's ex z.
