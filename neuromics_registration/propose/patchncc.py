@@ -287,6 +287,7 @@ class PatchNCC:
         log.info("patchncc: %d poses (mirror x scale x rot) x %d (d0, f) combos", n, len(d0s) * len(fs))
         t0 = time.perf_counter()
         cands = []
+        i, every = 0, max(1, n // 20)  # progress: ~20 log lines per search (pose count, elapsed, ETA, best so far)
         for mirror in prior.mirrors():
             for scale in grids["scale"]:
                 for rot in grids["rot_deg"]:
@@ -294,6 +295,13 @@ class PatchNCC:
                     if np.isfinite(s):
                         cands.append(Hit(None, s, self.name, params=dict(
                             mirror=bool(mirror), rot_deg=float(rot), scale=float(scale), centre_ex_um=cen, patch_z=pz)))
+                    i += 1
+                    if i % every == 0 or i == n:
+                        dt = time.perf_counter() - t0
+                        b = max(cands, key=lambda h: h.score) if cands else None
+                        log.info("patchncc: %d/%d poses, %.0f s elapsed, ETA %.0f s%s", i, n, dt, dt / i * (n - i),
+                                 f"; best so far {b.score:.3g} mirror {b.params['mirror']} rot {b.params['rot_deg']:.1f} "
+                                 f"scale {b.params['scale']:.3f} centre ex um {np.round(b.params['centre_ex_um'], 0)}" if b else "")
         kept = dedupe(cands)[:top_k]
         for rank, h in enumerate(kept):
             p = h.params
