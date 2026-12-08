@@ -12,7 +12,7 @@ autodoc_mock_imports = ["cupy", "cupyx"]
 
 sys.path.insert(0, os.path.abspath("../.."))
 
-project = "neuromics-registration"
+project = "functional-neuromics-registration"
 copyright = "2026, Igor Tatarnikov"
 author = "Igor Tatarnikov"
 try:
@@ -67,7 +67,7 @@ exclude_patterns = ["**.ipynb_checkpoints", "**/includes/**"]
 # -- Options for HTML output -------------------------------------------------
 
 html_theme = "pydata_sphinx_theme"
-html_title = "neuromics-registration"
+html_title = "functional-neuromics-registration"
 html_static_path = ["_static"]
 html_css_files = ["css/custom.css"]
 
@@ -75,12 +75,18 @@ html_theme_options = {
     "navbar_align": "left",
     "header_links_before_dropdown": 5,
     "logo": {"text": f"{project} v{release}"},
-    # "icon_links": [{"name": "GitHub", "url": "https://github.com/<github-org>/neuromics-registration",
-    #                 "icon": "fa-brands fa-github", "type": "fontawesome"}],  # add once the repo has a remote
+    "icon_links": [
+        {
+            "name": "GitHub",
+            "url": "https://github.com/IgorTatarnikov/functional-neuromics-registration",
+            "icon": "fa-brands fa-github",
+            "type": "fontawesome",
+        }
+    ],
 }
 html_sidebars = {"index": []}  # no left sidebar on the landing page
 
-# GitHub Pages URL, used by sphinx-sitemap. Placeholder: set the org once the repo has a GitHub remote.
-github_user = "<github-org>"
+# GitHub Pages URL, used by sphinx-sitemap.
+github_user = "IgorTatarnikov"
 html_baseurl = f"https://{github_user}.github.io/{project}"
 sitemap_url_scheme = "{link}"

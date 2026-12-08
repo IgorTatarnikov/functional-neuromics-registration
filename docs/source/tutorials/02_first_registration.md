@@ -1,7 +1,7 @@
 # Your first registration
 
 In this tutorial you register a synthetic in-vivo / ex-vivo pair. The true pose is known, so you can check the result.
-The code follows `tests/test_pipeline.py`, so it stays in step with the package.
+The code follows `tests/test_integration/test_pipeline.py`, so it stays in step with the package.
 
 ## Make a synthetic pair
 

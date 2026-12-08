@@ -1,9 +1,10 @@
 name: Build Sphinx docs and deploy to GitHub Pages
 
-# From neuroinformatics-unit/python-cookiecutter. Builds the docs on pushes to main, on pull requests and on manual
-# dispatch (a CI check that they still build). Deploys only when a tag is pushed: the html moves to the gh-pages
-# branch, which triggers a GitHub Pages deployment.
-# The cookiecutter's linting job is left out until the repo has a .pre-commit-config.yaml.
+# Generate the documentation on all merges to main, all pull requests, or by
+# manual workflow dispatch. The build job can be used as a CI check that the
+# docs still build successfully. The deploy job only runs when a tag is
+# pushed and actually moves the generated html to the gh-pages branch
+# (which triggers a GitHub pages deployment).
 on:
   push:
     branches:
@@ -13,15 +14,22 @@ on:
   pull_request:
   workflow_dispatch:
 
+
 jobs:
+  linting:
+    # scheduled workflows should not run on forks
+    if: (${{ github.event_name == 'schedule' }} && ${{ github.repository_owner == 'neuroinformatics-unit' }} && ${{ github.ref == 'refs/heads/main' }}) || (${{ github.event_name != 'schedule' }})
+    runs-on: ubuntu-latest
+    steps:
+      - uses: neuroinformatics-unit/actions/lint@v2
+
   build_sphinx_docs:
     name: Build Sphinx Docs
     runs-on: ubuntu-latest
     steps:
       - uses: neuroinformatics-unit/actions/build_sphinx_docs@v2
         with:
-          python-version: "3.13"
-          use-requirements-txt: false  # docs dependencies from the pyproject.toml `docs` group (uv)
+          python-version: "3.13"  # the package needs >= 3.13
 
   deploy_sphinx_docs:
     name: Deploy Sphinx Docs
