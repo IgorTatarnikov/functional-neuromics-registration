@@ -27,7 +27,7 @@ Recipes for real data: set a prior, run `nr.register`, build a custom chain, com
 :link: explanation/index
 :link-type: doc
 
-The coordinate convention, the role of the prior, and how candidates are proposed and verified.
+The coordinate convention, the role of the prior, how candidates are proposed and verified, and how a registration is found and scored.
 :::
 
 :::{grid-item-card} {fas}`book;sd-text-primary` API reference
