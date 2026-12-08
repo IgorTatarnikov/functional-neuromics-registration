@@ -27,6 +27,14 @@ def test_bandrefine_recovers_depth_axis(gpu):
     assert nr.transform.pose_distance(seed, A, iv.grid)[0] > 10
     r = nr.validate.BandRefiner(iv, ex, iv_valid=nr.io.from_array(np.ones(iv.data.shape, bool), iv.voxel_um),
                                 dz_um=(24.0, 12.0), lat_um=15.0, dog_um=(1.5, 8.0)).refine(seed)
-    assert r.ok
+    assert r.ok and any(not x.get("rejected") for x in r.rounds) and r.score > r.score_seed
     assert abs(r.affine[0, 0] - 0.9) < 0.05
     assert nr.transform.pose_distance(r.affine, A, iv.grid)[0] < 3.0
+
+
+def test_bandrefine_guard_keeps_a_good_seed(gpu):
+    """From the true pose the result never scores below the seed and stays put."""
+    iv, ex, A = _pair(np.random.default_rng(0))
+    r = nr.validate.BandRefiner(iv, ex, iv_valid=nr.io.from_array(np.ones(iv.data.shape, bool), iv.voxel_um),
+                                dz_um=(24.0, 12.0), lat_um=15.0, dog_um=(1.5, 8.0)).refine(A)
+    assert r.score >= r.score_seed and nr.transform.pose_distance(r.affine, A, iv.grid)[0] < 2.0
