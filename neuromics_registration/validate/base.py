@@ -1,4 +1,5 @@
 """Validator base types."""
+
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
@@ -10,9 +11,13 @@ from ..propose.base import Hit
 
 @dataclass
 class NullResult:
-    """One null: seed_affine (hit shifted laterally), refined_affine / score (same refine chain as the hit),
-    end_lat_um / end_z_um: refined-null FOV centre distance from the refined hit's (um), tissue_fraction: share of the
-    refined null's in-vivo lattice inside ex tissue, valid: not reconverged and tissue_fraction >= min_tissue."""
+    """One null: seed_affine (hit shifted laterally), refined_affine / score
+    (same refine chain as the hit),
+    end_lat_um / end_z_um: refined-null FOV centre distance from the refined
+    hit's (um), tissue_fraction: share of the
+    refined null's in-vivo lattice inside ex tissue, valid: not reconverged and
+    tissue_fraction >= min_tissue."""
+
     group: Literal["near", "far"]
     seed_affine: np.ndarray
     refined_affine: np.ndarray
@@ -34,7 +39,8 @@ class Verdict:
 
     @property
     def margin(self) -> float:
-        """refined_score / best valid null score; nan without a valid null. A best null <= 0: inf if the hit beats it,
+        """refined_score / best valid null score; nan without a valid null. A
+        best null <= 0: inf if the hit beats it,
         else nan (no meaningful ratio)."""
         s = [n.score for n in self.nulls if n.valid]
         if not s:
@@ -44,10 +50,14 @@ class Verdict:
         return float("inf") if self.refined_score > max(s) else float("nan")
 
     def summary(self) -> str:
-        """'cellfft #0 pass z 28.5 margin 2.30x (54 valid nulls) truth may be close'."""
+        """'cellfft #0 pass z 28.5 margin 2.30x (54 valid nulls) truth may be
+        close'."""
         n = sum(x.valid for x in self.nulls)
-        s = (f"{self.hit.proposer} #{self.hit.rank} {self.status} z {self.refined_score:.3g} margin {self.margin:.2f}x "
-             f"({n} valid null{'s' * (n != 1)})")
+        s = (
+            f"{self.hit.proposer} #{self.hit.rank} {self.status} z "
+            f"{self.refined_score:.3g} margin {self.margin:.2f}x "
+            f"({n} valid null{'s' * (n != 1)})"
+        )
         return s + "".join(f"; {x}" for x in self.notes)
 
     def __repr__(self):

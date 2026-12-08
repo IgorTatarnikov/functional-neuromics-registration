@@ -11,9 +11,17 @@ Pass the time-course planes to `register` (name, mean image of the time course, 
 acquired). The run keeps them, with the cells detected on each mean image, and is saved to `out_dir`:
 
 ```python
-run = nr.register(iv, gfp, dapi, prior, "derivatives/<dataset>/run1",
-                  timecourse=[("plane 6", mean6, 6), ("plane 7", mean7, 7)])
-rows = nr.review(run, [gfp, rfp])   # ex channels on the grid the run was made on
+run = nr.register(
+    iv,
+    gfp,
+    dapi,
+    prior,
+    "derivatives/<dataset>/run1",
+    timecourse=[("plane 6", mean6, 6), ("plane 7", mean7, 7)],
+)
+rows = nr.review(
+    run, [gfp, rfp]
+)  # ex channels on the grid the run was made on
 ```
 
 ## Later, from the saved run

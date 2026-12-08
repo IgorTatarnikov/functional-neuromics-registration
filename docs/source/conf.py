@@ -7,7 +7,8 @@ import sys
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as get_version
 
-# cupy is imported lazily inside functions; mock it so the API pages build on machines without CUDA.
+# cupy is imported lazily inside functions; mock it so the API pages build
+# on machines without CUDA.
 autodoc_mock_imports = ["cupy", "cupyx"]
 
 sys.path.insert(0, os.path.abspath("../.."))

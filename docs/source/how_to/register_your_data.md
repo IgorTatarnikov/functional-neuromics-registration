@@ -9,7 +9,9 @@ stack. Read the ex-vivo channels in one pass, binned laterally:
 import neuromics_registration as nr
 
 iv = nr.io.read_tiff("green.tiff", voxel_um=(2.0, 0.75, 0.75))
-ch = nr.io.read_nd2("20x.nd2", channels=(0, 1), bin_xy=4)   # e.g. DAPI 0, EGFP 1
+ch = nr.io.read_nd2(
+    "20x.nd2", channels=(0, 1), bin_xy=4
+)  # e.g. DAPI 0, EGFP 1
 ```
 
 ## Set the prior
@@ -18,8 +20,14 @@ Two fields are required: the pia side of each stack. Everything else is a search
 enough to take hours. Narrow them to what the setup allows:
 
 ```python
-prior = nr.Prior(ex_pia_side="z_max", iv_pia_side="first_slice", mirror=False, rotation_deg=(170, 210),
-                 lateral_scale=(0.92, 1.15), axial_factor=(0.30, 0.55))
+prior = nr.Prior(
+    ex_pia_side="z_max",
+    iv_pia_side="first_slice",
+    mirror=False,
+    rotation_deg=(170, 210),
+    lateral_scale=(0.92, 1.15),
+    axial_factor=(0.30, 0.55),
+)
 ```
 
 - `lateral_scale` is ex um per *declared* in-vivo um, so it also absorbs an uncertain in-vivo pixel size. See
@@ -30,8 +38,15 @@ prior = nr.Prior(ex_pia_side="z_max", iv_pia_side="first_slice", mirror=False, r
 ## Run
 
 ```python
-run = nr.register(iv, ch[1], ch[0], prior, "derivatives/<dataset>/run1",
-                  cache_dir="derivatives/<dataset>/cache", verifier_kw=dict(min_margin=1.5))
+run = nr.register(
+    iv,
+    ch[1],
+    ch[0],
+    prior,
+    "derivatives/<dataset>/run1",
+    cache_dir="derivatives/<dataset>/cache",
+    verifier_kw=dict(min_margin=1.5),
+)
 ```
 
 - The third argument is the volume used to make the ex tissue mask, such as DAPI or autofluorescence. Pass `None` to use
@@ -45,7 +60,9 @@ run = nr.register(iv, ch[1], ch[0], prior, "derivatives/<dataset>/run1",
 surface, which comes from the mask:
 
 ```python
-run = nr.register(iv, ch[1], None, prior, out_dir, proposers=("cellfft",), tissue_mask=False)
+run = nr.register(
+    iv, ch[1], None, prior, out_dir, proposers=("cellfft",), tissue_mask=False
+)
 ```
 
 If you know the pia position, pass `planes_kw=dict(pia_z_um=...)` to keep PatchNCC.

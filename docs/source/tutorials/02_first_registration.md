@@ -15,8 +15,16 @@ import neuromics_registration as nr
 
 logging.basicConfig(level=logging.INFO)  # stage progress
 
-s = nr.synth.make_pair(seed=4, render=True, rot_deg=200.0, keep=0.6, ex_extent_um=(260, 1400, 1400))
-iv = nr.Volume(s.iv.data[::-1], s.iv.voxel_um)  # as acquired: the pia is at the last slice
+s = nr.synth.make_pair(
+    seed=4,
+    render=True,
+    rot_deg=200.0,
+    keep=0.6,
+    ex_extent_um=(260, 1400, 1400),
+)
+iv = nr.Volume(
+    s.iv.data[::-1], s.iv.voxel_um
+)  # as acquired: the pia is at the last slice
 ```
 
 `s.truth` is the 4x4 affine from in-vivo um to ex um. `iv` is flipped so that it looks like an acquisition that ended at
@@ -28,8 +36,15 @@ A {class}`~neuromics_registration.Prior` states the frame facts: which side of e
 ranges the search covers. Narrow ranges keep the run short:
 
 ```python
-prior = nr.Prior(ex_pia_side="z_max", iv_pia_side="last_slice", mirror=False, rotation_deg=(190, 210),
-                 lateral_scale=(0.74, 0.86), axial_factor=(0.8, 1.0), depth_window_um=(20.0, 60.0))
+prior = nr.Prior(
+    ex_pia_side="z_max",
+    iv_pia_side="last_slice",
+    mirror=False,
+    rotation_deg=(190, 210),
+    lateral_scale=(0.74, 0.86),
+    axial_factor=(0.8, 1.0),
+    depth_window_um=(20.0, 60.0),
+)
 ```
 
 ## Register
@@ -37,8 +52,16 @@ prior = nr.Prior(ex_pia_side="z_max", iv_pia_side="last_slice", mirror=False, ro
 {func}`neuromics_registration.register` runs the whole chain: orient, detect cells, propose, verify and report.
 
 ```python
-run = nr.register(iv, s.ex, None, prior, "runs/synthetic", top_k=1, planes_kw=dict(px_um=4.0),
-                  verifier_kw=dict(n_near=10, n_far=10, min_valid=5, min_valid_far=5))
+run = nr.register(
+    iv,
+    s.ex,
+    None,
+    prior,
+    "runs/synthetic",
+    top_k=1,
+    planes_kw=dict(px_um=4.0),
+    verifier_kw=dict(n_near=10, n_far=10, min_valid=5, min_valid_far=5),
+)
 print(run)
 for v in run.verdicts:  # passed first, best first
     print(v.summary())
