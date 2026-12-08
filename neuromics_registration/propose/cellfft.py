@@ -173,6 +173,7 @@ class CellFFT:
         ex = self._ex_volumes(pad)
         zwin = None if win is None else np.sort(self.ex_pia_z_um + sign * np.asarray(win, float))  # ex z of slice 0
         cands, rot_best = [], {}
+        i, every = 0, max(1, n // 20)  # progress: ~20 log lines per search (pose count, elapsed, ETA, best so far)
         for mirror in prior.mirrors():
             for tilt in prior.tilts:
                 for scale in grids["scale"]:
@@ -196,6 +197,13 @@ class CellFFT:
                                     mirror=bool(mirror), rot_deg=float(rot), scale=float(scale), f=float(f),
                                     tilt=tuple(map(float, tilt)), centre_ex_um=cen[1:], peak_voxel=tc)))
                             del tot
+                            i += 1
+                            if i % every == 0 or i == n:
+                                dt = time.perf_counter() - t0
+                                b = max(cands, key=lambda h: h.score) if cands else None
+                                log.info("cellfft: %d/%d poses, %.0f s elapsed, ETA %.0f s%s", i, n, dt, dt / i * (n - i),
+                                         f"; best so far {b.score:.3g} mirror {b.params['mirror']} rot {b.params['rot_deg']:.1f} "
+                                         f"scale {b.params['scale']:.3f} f {b.params['f']:.2f} centre ex um {np.round(b.params['centre_ex_um'], 0)}" if b else "")
         # per-combo robust z of the best rotation vs that combo's rotation maxima (br_search cz); stored, not ranked on
         cz = {}
         for key, r in rot_best.items():
